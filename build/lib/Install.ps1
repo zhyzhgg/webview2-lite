@@ -138,7 +138,7 @@ function Install-Wv2Runtime {
         [Parameter(Mandatory)][string]$StageDir,
         [Parameter(Mandatory)][string]$Version,
         [string]$InstallRoot,
-        [int]$KeepOld = 2,
+        [int]$KeepOld = 1,
         [switch]$Force,
         [switch]$WhatIf
     )
@@ -187,7 +187,7 @@ function Install-Wv2Runtime {
     $keep = @($all | Select-Object -First ([Math]::Max(1, $KeepOld)))
     foreach ($d in ($all | Where-Object { $keep.Name -notcontains $_.Name })) {
         try {
-            if (Test-Wv2VersionInUse -VersionDir $d.FullName) { Write-Wv2Log ("旧版本目录被占用，保留：$($d.Name)") 'warn'; continue }
+            if (Test-Wv2VersionInUse -VersionDir $d.FullName) { Write-Wv2Log ("旧版本目录正被占用，暂时保留：$($d.Name)（关闭相关程序后，下次安装会清掉）") 'warn'; continue }
             Remove-Item -LiteralPath $d.FullName -Recurse -Force
             Write-Wv2Log ("已清理旧版本目录：$($d.Name)") 'ok'
         } catch { Write-Wv2Log ("清理旧版本失败 $($d.Name)：$($_.Exception.Message)") 'warn' }
@@ -242,3 +242,5 @@ function Get-Wv2Status {
         edgeWebViewRoot = (Get-Wv2EdgeWebViewRoot)
     }
 }
+
+

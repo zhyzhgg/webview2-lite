@@ -432,7 +432,7 @@ begin
     + ' -Action Install -AlreadyPlaced -Version "' + MyVer + '"'
     + ' -Optimize ' + OptMode
     + ' -EdgeCore ' + EdgeCoreMode
-    + ' -KeepOld ' + Param('KEEPOLD', '2')
+    + ' -KeepOld ' + Param('KEEPOLD', '1')
     + ' -Result "' + ExpandConstant('{tmp}\wv2install-result.json') + '"'
     + ' -SimpleOut "' + ExpandConstant('{tmp}\wv2install.ini') + '"'
     + ' -Quiet';
@@ -493,6 +493,7 @@ begin
     RaiseException('webview2-lite 安装步骤失败：' + Status);
   end;
 end;
+
 
 
 

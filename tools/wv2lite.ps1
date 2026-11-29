@@ -49,7 +49,7 @@ param(
     [switch]$Close,
     [switch]$ForceClose,
     [switch]$AllowRunning,
-    [int]$KeepOld = 2,
+    [int]$KeepOld = 1,
     [switch]$Force,
     [switch]$WhatIf,
     [switch]$Quiet
@@ -437,6 +437,7 @@ try {
     }
     exit 2
 }
+
 
 
 
