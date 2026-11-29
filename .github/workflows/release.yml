@@ -47,7 +47,10 @@ jobs:
           # raw.githubusercontent 返回 text/plain，Invoke-RestMethod 会当字符串返回，取 .channels 就拿到空值。
           function Get-Json([string]$Url, [hashtable]$Headers) {
             $resp = Invoke-WebRequest -Uri $Url -TimeoutSec 40 -UseBasicParsing -Headers $Headers
-            return ([string]$resp.Content | ConvertFrom-Json)
+            # 目录文件是 UTF-8 with BOM；ConvertFrom-Json 遇到开头的 ﻿ 会直接报
+            # "Unexpected character encountered while parsing value"，必须先去掉
+            $txt = ([string]$resp.Content).TrimStart([char]0xFEFF)
+            return ($txt | ConvertFrom-Json)
           }
 
           $wantVer = "${{ inputs.version }}".Trim()
@@ -85,17 +88,22 @@ jobs:
           }
 
           # 路线 B：GitHub Releases API（用 runner 自带的 token，避免匿名限流）
+          { 兜底只认 stable 通道：/releases/latest 取的是"最新发布"，可能是 dev/canary }
           if (-not $ver) {
             try {
               $h = @{}
               if ($env:GITHUB_TOKEN) { $h['Authorization'] = "Bearer $env:GITHUB_TOKEN" }
-              $rel = Get-Json 'https://api.github.com/repos/bibicadotnet/edge-portable-chrome-next-mini/releases/latest' $h
-              $tag = [string]$rel.tag_name
-              $asset = @($rel.assets | Where-Object { $_.name -like '*.zip' })[0]
-              if ($tag -match '(\d+\.\d+\.\d+\.\d+)' -and $asset) {
-                $ver = $matches[1]
+              $rels = Get-Json 'https://api.github.com/repos/bibicadotnet/edge-portable-chrome-next-mini/releases?per_page=30' $h
+              foreach ($r in @($rels)) {
+                $tag = [string]$r.tag_name
+                if ($tag -notmatch '^edge-stable-portable-x64_(\d+\.\d+\.\d+\.\d+)_') { continue }
+                $v2 = $matches[1]
+                $asset = @($r.assets | Where-Object { $_.name -like '*.zip' })[0]
+                if (-not $asset) { continue }
+                $ver = $v2
                 $zip = [string]$asset.browser_download_url
-                Write-Host "Releases API：$tag → $ver"
+                Write-Host "Releases API（stable）：$tag → $ver"
+                break
               }
             } catch { Write-Host "Releases API 失败：$($_.Exception.Message)" }
           }
@@ -125,6 +133,8 @@ jobs:
           Write-Host "tag=$tag skip=$skip"
           "skip=$skip" | Out-File $env:GITHUB_OUTPUT -Append
           "tag=$tag"   | Out-File $env:GITHUB_OUTPUT -Append
+          # gh release view 查不到时 $LASTEXITCODE=1，会让这一步整体判失败；这里显式清零
+          exit 0
 
       - name: 下载 Edge 载荷（约 460 MB）
         id: download
