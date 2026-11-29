@@ -203,6 +203,16 @@ jobs:
           $files += (Resolve-Path 'artifacts\SHA256SUMS.txt').Path
           $files | ForEach-Object { Write-Host "上传：$_" }
 
-          gh release create $tag @files --title "WebView2 Lite $v" --notes-file $notesFile
-          if ($LASTEXITCODE -ne 0) { throw '发布失败' }
+          # 已存在（force 重跑）时 gh release create 会失败，改为覆盖上传 + 更新说明
+          gh release view $tag --json tagName 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag 已存在，覆盖上传"
+            gh release upload $tag @files --clobber
+            if ($LASTEXITCODE -ne 0) { throw '覆盖上传失败' }
+            gh release edit $tag --title "WebView2 Lite $v" --notes-file $notesFile
+            if ($LASTEXITCODE -ne 0) { throw '更新说明失败' }
+          } else {
+            gh release create $tag @files --title "WebView2 Lite $v" --notes-file $notesFile
+            if ($LASTEXITCODE -ne 0) { throw '发布失败' }
+          }
 
