@@ -173,8 +173,9 @@ Test-Case 'B1 用假 Edge 载荷构造 zip → 取 29 文件 → 报告与校验
     [IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $fixtureRoot 'Edge_Portable'), $zipPath)
 
     $outDir = Join-Path $fixtureRoot 'artifacts'
-    & (Join-Path $repoRoot 'build\build.ps1') -Action BuildOnly -SourcePath $zipPath -Version $fixtureVer -OutDir $outDir -WithHash *> $null
-    Assert-Equal 0 $LASTEXITCODE 'build.ps1 退出码'
+    $buildOut = & (Join-Path $repoRoot 'build\build.ps1') -Action BuildOnly -SourcePath $zipPath -Version $fixtureVer -OutDir $outDir -WithHash *>&1
+    $buildCode = $LASTEXITCODE
+    Assert-Equal 0 $buildCode ('build.ps1 退出码；输出尾部：' + (($buildOut | Select-Object -Last 8) -join ' / '))
 
     $stage = Join-Path $outDir ($fixtureVer + '\WebView2Lite-' + $fixtureVer + '-x64')
     Assert-True (Test-Path -LiteralPath $stage) '载荷目录应生成'
@@ -201,8 +202,9 @@ Test-Case 'B2 缺件时必须硬失败（不产出半成品）' {
     $zipBroken = Join-Path $fixtureRoot 'broken.zip'
     [IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $brokenRoot 'Edge_Portable'), $zipBroken)
     $outDir2 = Join-Path $fixtureRoot 'artifacts2'
-    & (Join-Path $repoRoot 'build\build.ps1') -Action BuildOnly -SourcePath $zipBroken -Version $fixtureVer -OutDir $outDir2 *> $null
-    Assert-True ($LASTEXITCODE -ne 0) '缺件时退出码应非 0'
+    $brokenOut = & (Join-Path $repoRoot 'build\build.ps1') -Action BuildOnly -SourcePath $zipBroken -Version $fixtureVer -OutDir $outDir2 *>&1
+    $brokenCode = $LASTEXITCODE
+    Assert-True ($brokenCode -ne 0) ('缺件时退出码应非 0；输出尾部：' + (($brokenOut | Select-Object -Last 8) -join ' / '))
     $stage2 = Join-Path $outDir2 ($fixtureVer + '\WebView2Lite-' + $fixtureVer + '-x64')
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $outDir2 ($fixtureVer + '\build-report.json')))) '缺件不应产出报告'
 }

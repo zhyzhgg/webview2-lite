@@ -81,6 +81,19 @@ function Get-Wv2EdgeUpdateDirs {
     return @($out)
 }
 
+function Get-Wv2AceSid {
+    <#
+      .SYNOPSIS
+        取 ACE 的 SID 字符串。IdentityReference.Translate 在某些机器上会因无法解析身份而抛
+        "Some or all identity references could not be translated"，这里兜底成 SID 字面值。
+    #>
+    param($Ace)
+    try { return $Ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } catch { }
+    $raw = [string]$Ace.IdentityReference
+    if ($raw -match '^S-1(-\d+)+$') { return $raw }
+    return ''
+}
+
 function Test-Wv2DirHardened {
     param([Parameter(Mandatory)][string]$Path)
     if (-not (Test-Path -LiteralPath $Path)) {
@@ -91,14 +104,14 @@ function Test-Wv2DirHardened {
         return [pscustomobject]@{ path = $Path; exists = $true; protected = $null; denyAll = $null; adminFull = $null; hardened = $null; note = 'ACL 不可读（多为已封堵）' }
     }
     $deny = @($acl.Access | Where-Object {
+        (Get-Wv2AceSid $_) -eq 'S-1-1-0' -and
         $_.AccessControlType -eq [Security.AccessControl.AccessControlType]::Deny -and
-        $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -eq 'S-1-1-0' -and
         (($_.FileSystemRights -band ([Security.AccessControl.FileSystemRights]::Write -bor [Security.AccessControl.FileSystemRights]::ExecuteFile)) -eq
          ([Security.AccessControl.FileSystemRights]::Write -bor [Security.AccessControl.FileSystemRights]::ExecuteFile))
     })
     $admin = @($acl.Access | Where-Object {
+        (Get-Wv2AceSid $_) -eq 'S-1-5-32-544' -and
         $_.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and
-        $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -eq 'S-1-5-32-544' -and
         (($_.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -eq [Security.AccessControl.FileSystemRights]::FullControl)
     })
     return [pscustomobject]@{
