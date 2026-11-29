@@ -77,7 +77,13 @@ function Invoke-BuildOnly {
 
     $check = Test-Wv2Payload -Dir $stageDir -Profile $profile -WithHash:$WithHash
     if (-not $check.Ok) {
-        $check.Problems | ForEach-Object { Write-Wv2Log "校验失败：$_" 'err' }
+        $check.Problems | Select-Object -First 20 | ForEach-Object { Write-Wv2Log "校验失败：$_" 'err' }
+        # 诊断：把实际落盘的相对路径前 12 项打出来（CI 上出过"多余文件带 x64\ 前缀"的怪事）
+        $actual = @(Get-ChildItem -LiteralPath $stageDir -Recurse -File |
+                    ForEach-Object { $_.FullName.Substring($stageDir.Length).TrimStart('\') } |
+                    Sort-Object | Select-Object -First 12)
+        Write-Wv2Log ('实际前 12 项：' + ($actual -join ' | ')) 'err'
+        Write-Wv2Log ('源 zip 目录前缀：' + $src.Prefix + '；条目数 ' + $src.Count) 'err'
         throw '载荷校验未通过'
     }
     Write-Wv2Log '载荷校验通过（数量/路径/大小一致）' 'ok'
@@ -252,6 +258,7 @@ try {
     if ($_.ScriptStackTrace) { Write-Wv2Log ('位置：' + $_.ScriptStackTrace) 'err' }
     exit 2
 }
+
 
 
 
