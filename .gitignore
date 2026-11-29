@@ -8,3 +8,4 @@ artifacts/
 *.log
 *.tmp
 __pycache__/
+cache/

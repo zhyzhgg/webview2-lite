@@ -114,8 +114,8 @@ function Stop-Wv2RunningProcesses {
         return [pscustomobject]@{ closed = @(); remaining = @(); totalBefore = 0 }
     }
 
-    # 1) 优雅：请宿主应用关窗口
-    $hostPids = @($sum.items | ForEach-Object { $_.pids } | Sort-Object -Unique)
+    # 1) 优雅：请宿主应用关窗口（必须用宿主 pid；用 webview 的 pid 会被下面的 -continue 全跳过）
+    $hostPids = @($sum.processes | ForEach-Object { $_.hostPid } | Where-Object { $_ } | Sort-Object -Unique)
     foreach ($p in (Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)) {
         if ($p.Name -eq 'msedgewebview2.exe') { continue }
         if ($hostPids -contains [int]$p.ProcessId) {

@@ -319,7 +319,6 @@ try {
             $obj = New-Wv2Result -Action 'optimize'
             $obj.status = 'ok'
             $obj.optimize = $opt.changes
-            $obj.optimize = $opt.changes
             $obj | Add-Member -NotePropertyName verified -NotePropertyValue ($opt.state.optimized -eq $true) -Force
             if (-not $WhatIf) {
                 $up = New-UndoPath
@@ -353,7 +352,8 @@ try {
             $obj.previousVersion = if ($reg) { $reg.version } else { $null }
             $obj.installedPath = Join-Path $(if ($InstallRoot) { $InstallRoot } else { Get-Wv2ApplicationRoot }) $Version
 
-            # 覆盖同版本 / 换版本时，旧目录可能被占用
+            # 建链接本身不碰在跑的文件：只有"目标版本目录已存在、要被覆盖"时才必须关闭程序
+            $targetExists = Test-Path -LiteralPath $obj.installedPath
             $sum = Get-Wv2RunningSummary
             $obj.running = @($sum.items)
             if ($sum.total -gt 0) {
@@ -366,11 +366,13 @@ try {
                         $obj | Add-Member -NotePropertyName reason -NotePropertyValue 'running-apps' -Force
                         Write-ResultAndExit -ResultObject $obj -Code 41
                     }
-                } elseif ($reg -and $reg.version -eq $Version -or -not $AllowRunning) {
-                    $obj.status = 'failed'; $obj.errors = @('有程序正在使用 WebView2，未允许关闭')
+                } elseif ($targetExists) {
+                    $obj.status = 'failed'; $obj.errors = @('目标版本目录已被占用（覆盖需要先关闭程序）')
                     $obj | Add-Member -NotePropertyName reason -NotePropertyValue 'running-apps' -Force
-                    Write-Wv2Log '已中止：请先关闭这些程序（或加 -Close）' 'err'
+                    Write-Wv2Log '已中止：目标目录正被使用，请加 -Close 或换新版本目录' 'err'
                     Write-ResultAndExit -ResultObject $obj -Code 41
+                } else {
+                    Write-Wv2Log '新建版本目录，不打断在跑的程序' 'warn'
                 }
             }
 

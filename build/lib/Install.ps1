@@ -177,7 +177,8 @@ function Install-Wv2Runtime {
     $copied = @(Get-ChildItem -LiteralPath $target -Recurse -File)
     $bytes = ($copied | Measure-Object Length -Sum).Sum
     Write-Wv2Log ("已复制 {0} 个文件 / {1} → {2}" -f $copied.Count, (Format-Wv2Size $bytes), $target) 'ok'
-    if ($copied.Count -lt 29) { throw "复制后文件数异常（$($copied.Count) < 29）" }
+    $expect = @(Get-ChildItem -LiteralPath $StageDir -Recurse -File).Count
+    if ($copied.Count -lt $expect) { throw "复制后文件数异常（$($copied.Count) < 源 $expect）" }
 
     Write-Wv2ClientRegistry -Version $Version -Location $InstallRoot
 
@@ -230,7 +231,11 @@ function Get-Wv2Status {
     $sum = Get-Wv2RunningSummary
     return [pscustomobject]@{
         registered   = $reg
-        versions     = @($dirs | ForEach-Object { [pscustomobject]@{ name = $_.Name; bytes = ((Get-ChildItem -LiteralPath $_.FullName -Recurse -File | Measure-Object Length -Sum).Sum) } })
+        versions     = @($dirs | ForEach-Object {
+                            $sum = (Get-ChildItem -LiteralPath $_.FullName -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+                            if ($null -eq $sum) { $sum = 0 }
+                            [pscustomobject]@{ name = $_.Name; bytes = [long]$sum }
+                        })
         running      = $sum.items
         runningTotal = $sum.total
         optimize     = $state

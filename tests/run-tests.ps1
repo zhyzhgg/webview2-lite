@@ -227,6 +227,20 @@ Test-Case 'B4 卸载记录结构（undo）能写读' {
     Remove-Item -LiteralPath $tmp -Force
 }
 
+Test-Case 'A8 运行中汇总：宿主 PID 必须解析出来（优雅关闭靠它，不能用 webview 自己的 pid）' {
+    $sum = Get-Wv2RunningSummary
+    Assert-True ($null -ne $sum.items) 'items 应存在'
+    if ($sum.total -eq 0) {
+        Write-Host '    （本机当前没有 WebView2 进程，仅校验结构）' -ForegroundColor DarkGray
+    } else {
+        $hostPids = @($sum.processes | ForEach-Object { $_.hostPid } | Where-Object { $_ } | Sort-Object -Unique)
+        Assert-True ($hostPids.Count -ge 1) '至少应解析出一个宿主 PID'
+        $webviewPids = @($sum.processes | ForEach-Object { $_.pid })
+        foreach ($hp in $hostPids) { Assert-True ($webviewPids -notcontains $hp) '宿主 PID 不应等于任何 webview 进程 PID' }
+        foreach ($it in $sum.items) { Assert-True ($it.count -ge 1) '每组至少 1 个进程' }
+    }
+}
+
 Test-Case 'B5 联动模式：27 个硬链接 + 2 个实拷，Edge 目录被移走仍可用' {
     $linkRoot = Join-Path $env:TEMP ('wv2link-test-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
     try {
@@ -308,6 +322,8 @@ if (Test-Path -LiteralPath $fixtureRoot) { Remove-Item -LiteralPath $fixtureRoot
 Write-Host ("`n=== 结果：通过 {0} / 失败 {1} / 跳过 {2} ===" -f $script:Pass, $script:Fail, $script:Skipped) `
     $(if ($script:Fail -eq 0) { 'Green' } else { 'Red' })
 if ($script:Fail -gt 0) { exit 1 } else { exit 0 }
+
+
 
 
 
