@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   webview2-lite · 联动模式（去重）
   把 WebView2 版本目录里的 27 个文件做成指向便携 Edge 同版本目录的硬链接，

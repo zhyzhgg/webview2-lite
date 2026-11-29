@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     webview2-lite 测试。A=静态/单元，B=构造级（假包，不碰真机），C=真实比对（有产物时才跑）。
@@ -127,6 +127,27 @@ Test-Case 'A7 安装器界面为中文（自带社区译文，非英文默认）
     Assert-True ($text -match 'LanguageName=.*简体中文') 'LanguageName 应为简体中文'
     $keys = @([regex]::Matches($text, '(?m)^([A-Za-z][A-Za-z0-9_]*)\s*=') | ForEach-Object { $_.Groups[1].Value })
     Assert-True ($keys.Count -ge 250) ("译文条目应≥250（实际 {0}）" -f $keys.Count)
+}
+
+Test-Case 'A9 装机脚本必须能在 Windows PowerShell 5.1 下解析（UTF-8 BOM 陷阱）' {
+    $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    if (-not (Test-Path -LiteralPath $ps51)) { throw '找不到 Windows PowerShell 5.1（Windows 上不应缺失）' }
+    $checker = Join-Path $repoRoot 'tests\check-ps51.ps1'
+    $out = & $ps51 -NoProfile -ExecutionPolicy Bypass -File $checker -Root $repoRoot 2>&1
+    $code = $LASTEXITCODE
+    $badLines = @($out | Where-Object { $_ -match "`t(ERR|MISSING)" })
+    Assert-Equal 0 $code ('5.1 解析失败：' + ($badLines -join ' | '))
+    Assert-Equal 0 $badLines.Count '不应有解析失败的文件'
+}
+
+Test-Case 'A10 每个 .ps1 必须是 UTF-8 BOM（否则 5.1 按 ANSI 读中文会崩）' {
+    $files = @('build\build.ps1','tools\wv2lite.ps1','tools\wv2probe.ps1','tests\run-tests.ps1','tests\check-ps51.ps1','tests\make-fixture.ps1') +
+             @(Get-ChildItem (Join-Path $repoRoot 'build\lib') -Filter '*.ps1' | ForEach-Object { 'build\lib\' + $_.Name })
+    foreach ($f in $files) {
+        $abs = Join-Path $repoRoot $f
+        $b = [IO.File]::ReadAllBytes($abs)[0..2]
+        Assert-True ($b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF) "$f 缺少 UTF-8 BOM"
+    }
 }
 
 Write-Host "`n=== B 构造级（假包，不碰真机） ===" -ForegroundColor Cyan

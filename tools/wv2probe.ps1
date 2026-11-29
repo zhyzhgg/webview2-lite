@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   webview2-lite · 安装器用的轻量探测（不依赖 lib，单文件，供 Inno 在向导页阶段调用）
   输出 key=value 文本，供 Inno Pascal 解析。

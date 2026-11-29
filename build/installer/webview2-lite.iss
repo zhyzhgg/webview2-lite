@@ -485,14 +485,21 @@ begin
       WriteResultKV(Pick(Status = '', 'failed', Status), Pick(Reason = '', 'no-output', Reason));
   end;
 
-  if (Status <> '') and (Status <> 'ok') then
+  { 空状态 = 脚本根本没跑起来（典型：Windows PowerShell 5.1 解析失败）——必须报错，
+    以前这里只判 "非空且不是 ok"，结果脚本崩了安装器还当成功。 }
+  if (Status <> 'ok') and (Status <> 'up-to-date') then
   begin
     if not WizardSilent then
-      MsgBox('运行时文件已复制，但注册/优化步骤未成功（status=' + Status + '）。' + #13#10#13#10 +
-             '可稍后重跑安装程序，或用 litesetup\wv2lite.ps1 -Action Status 查看详情。', mbError, MB_OK);
-    RaiseException('webview2-lite 安装步骤失败：' + Status);
+      MsgBox('运行时文件已复制，但注册/优化步骤未成功。' + #13#10#13#10 +
+             'status=' + Pick(Status = '', '<脚本未返回状态>', Status) + #13#10 +
+             'exit=' + IntToStr(Code) + '  reason=' + Pick(Reason = '', '-', Reason) + #13#10#13#10 +
+             '常见原因：脚本解析失败（UTF-8 BOM）、权限不足，或仍有程序占用 WebView2。' + #13#10 +
+             '可用 litesetup\wv2lite.ps1 -Action Status 查看详情，日志在 %ProgramData%\webview2-lite\logs。',
+             mbError, MB_OK);
+    RaiseException('webview2-lite 安装步骤失败：status=' + Status + ' exit=' + IntToStr(Code));
   end;
 end;
+
 
 
 

@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     webview2-lite 构建入口：从 Edge 官方载荷出 WebView2 精简运行时，并（可选）编译安装包。

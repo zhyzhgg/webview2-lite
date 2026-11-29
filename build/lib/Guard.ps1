@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   webview2-lite · 运行守卫
   安装/卸载前检查有没有程序正在使用这套 WebView2 运行时，并把"是哪个应用在用"解析出来。

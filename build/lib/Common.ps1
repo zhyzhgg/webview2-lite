@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   webview2-lite · 公共常量与工具
   被 build.ps1 / tools/wv2lite.ps1 共同 dot-source。

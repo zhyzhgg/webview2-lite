@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   webview2-lite · 安装层
   只负责"把运行时放到位 + 让它被系统认出来"：文件、Clients 注册表、ClientState、卸载项、旧版本清理。

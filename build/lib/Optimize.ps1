@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   webview2-lite · 优化项（"强力封堵"）
   五层：服务 / 更新器进程 / 计划任务 / 策略 / 目录 ACL 硬化（+ 可选删 EdgeCore）。

@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   webview2-lite · 载荷层
   从 Edge 官方载荷（zip 或已解开的版本目录）里按保留清单挑出 29 个文件，

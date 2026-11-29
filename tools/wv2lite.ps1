@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     webview2-lite 运行时命令行（安装器与 Edge 便携面板共用入口）。

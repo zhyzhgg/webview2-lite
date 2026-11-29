@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     生成"假 Edge 载荷"目录，用于在没有 520 MB 真载荷时验证打包链路（CI 里编译安装包用）。
