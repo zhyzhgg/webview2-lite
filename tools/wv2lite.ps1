@@ -319,7 +319,7 @@ try {
                 }
             }
 
-            Write-Wv2LastOptions -Mode $Optimize -Harden:([bool]$Harden) -EdgeCore $EdgeCore -BlockEdge:([bool]$BlockEdge) -Version $Version
+            Write-Wv2LastOptions -Mode $Optimize -Harden:([bool]$Harden) -EdgeCore $EdgeCore -BlockEdge:([bool]$BlockEdge) -Version $Version -EdgeRoot $usedEdgeRoot
             }
             Write-SimpleOut -Path $SimpleOut -Pairs @{
                 status  = 'ok'

@@ -56,12 +56,12 @@ Name: "cn"; MessagesFile: "{#RepoRoot}\build\installer\lang\ChineseSimplified.is
 
 [Files]
 Source: "{#PayloadDir}\*"; DestDir: "{app}\Application\{#MyVersion}"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#RepoRoot}\tools\wv2lite.ps1"; DestDir: "{app}\litesetup"; Flags: ignoreversion
+Source: "{#RepoRoot}\tools\wv2lite.ps1"; DestDir: "{app}\litesetup"; Flags: ignoreversion solidbreak
 Source: "{#RepoRoot}\tools\wv2probe.ps1"; DestDir: "{app}\litesetup"; Flags: ignoreversion
 Source: "{#RepoRoot}\build\lib\*.ps1"; DestDir: "{app}\litesetup\lib"; Flags: ignoreversion
 Source: "{#RepoRoot}\build\profiles\lite.json"; DestDir: "{app}\litesetup\profiles"; Flags: ignoreversion
 ; 向导页阶段就要探测，但那时 {app} 还没铺下来 → 单独临时释放
-Source: "{#RepoRoot}\tools\wv2probe.ps1"; DestDir: "{tmp}"; Flags: dontcopy
+Source: "{#RepoRoot}\tools\wv2probe.ps1"; DestDir: "{tmp}"; Flags: dontcopy solidbreak
 
 [UninstallRun]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\litesetup\wv2lite.ps1"" -Action Uninstall -Close -Quiet"; Flags: runhidden waituntilterminated; RunOnceId: "Wv2LiteUninstall"
@@ -80,7 +80,7 @@ var
   DetHosts, DetServices, DetRegistered, DetInstalled, DetEdgeVer, DetLastMode, DetLastVersion,
   DetPortableRoot, DetPortableVer: String;
   RepairMode: Boolean;
-  ProbeDone, UpToDateOnly: Boolean;
+  ProbeStarted, ProbeDone, UpToDateOnly: Boolean;
 
 { ---------------- 小工具（必须定义在使用之前） ---------------- }
 function Pick(const Cond: Boolean; const A, B: String): String;
@@ -176,13 +176,14 @@ begin
   Result := GetIniString('result', Key, Def, ExpandConstant('{tmp}\wv2install.ini'));
 end;
 { ---------------- 向导页阶段探测 ---------------- }
-procedure RunProbe;
+{ 后台启动探测：不在界面线程里等 PowerShell 跑完 }
+procedure StartProbe;
 var
   TmpPs, TmpOut, Params: String;
   Code: Integer;
 begin
-  if ProbeDone then Exit;
-  ProbeDone := True;
+  if ProbeStarted then Exit;
+  ProbeStarted := True;
   try
     ExtractTemporaryFile('wv2probe.ps1');
   except
@@ -191,8 +192,24 @@ begin
   TmpPs := ExpandConstant('{tmp}\wv2probe.ps1');
   TmpOut := ExpandConstant('{tmp}\wv2probe.ini');
   DeleteFile(TmpOut);
-  Params := '-NoProfile -ExecutionPolicy Bypass -File "' + TmpPs + '" -Out "' + TmpOut + '"';
-  Exec('powershell.exe', Params, '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Params := '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + TmpPs + '" -Out "' + TmpOut + '"';
+  Exec('powershell.exe', Params, '', SW_HIDE, ewNoWait, Code);
+end;
+
+function ProbeFileReady: Boolean;
+var
+  F: String;
+begin
+  F := ExpandConstant('{tmp}\wv2probe.ini');
+  { Inno 没有 FileSize；用"能不能读到 running 键"判断探测是否已落盘 }
+  Result := FileExists(F) and (GetIniString('probe', 'running', '', F) <> '');
+end;
+
+{ 解析探测结果（原 RunProbe 的后半段） }
+procedure LoadProbeResult;
+begin
+  if ProbeDone then Exit;
+  ProbeDone := True;
   DetRunning := IntOr(ProbeVal('running', '0'), 0);
   DetHosts := ProbeVal('hosts', '');
   DetServices := ProbeVal('services', '');
@@ -392,9 +409,22 @@ begin
 end;
 
 procedure EnsureProbe;
+var
+  I: Integer;
 begin
   if ProbeDone then Exit;
-  RunProbe;
+  StartProbe;
+  { 欢迎页已经在后台跑探测，这里通常立刻就有结果；真的没跑完最多等 3 秒
+    （Inno 脚本没有消息泵，等太久界面会短暂无响应，所以上限压到 3 秒） }
+  for I := 1 to 30 do
+  begin
+    if ProbeFileReady then Break;
+    Sleep(100);
+  end;
+  if ProbeFileReady then
+    LoadProbeResult
+  else
+    ProbeDone := True;   { 探测失败也要能装：走默认值 }
 end;
 
 { 探测完成后填页面文案与勾选状态：窗口先用中性文案显示，避免启动时干等探测 }
@@ -433,6 +463,8 @@ end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
+  { 一到欢迎页就在后台起探测（用户读说明的这几秒足够跑完），点"下一步"时基本不再等 }
+  if CurPageID = wpWelcome then StartProbe;
   if (OptPage <> nil) and (CurPageID = OptPage.ID) then
   begin
     EnsureProbe;
