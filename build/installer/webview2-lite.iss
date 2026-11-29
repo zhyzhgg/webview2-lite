@@ -483,7 +483,9 @@ begin
   if (RdoDelete <> nil) then OptMode := SelectedOptMode;
 
   EdgeCoreMode := EffectiveEdgeCore;
-  if (ChkEdgeCore <> nil) then
+  { 静默模式没有页面交互：控件在 CreateOptPage 时用的是"探测前"的默认值，
+    这里必须按开关与实测定，否则 /EDGECORE=1 会被静默忽略。 }
+  if (not WizardSilent) and (ChkEdgeCore <> nil) then
   begin
     if ChkEdgeCore.Checked then EdgeCoreMode := 'auto' else EdgeCoreMode := 'skip';
   end;

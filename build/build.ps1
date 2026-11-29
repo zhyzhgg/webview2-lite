@@ -152,7 +152,7 @@ function Invoke-Build {
         $rep = Read-Wv2Json -Path $repPath
         $payloadMB = ([double]$rep.totalBytes / 1MB).ToString('0.0', [Globalization.CultureInfo]::InvariantCulture)
     }
-    $args = @(
+    $isccArgs = @(
         "/DMyVersion=$Ver"
         "/DPayloadDir=$StageDir"
         "/DRepoRoot=$repoRoot"
@@ -161,7 +161,7 @@ function Invoke-Build {
         $iss
     )
     $log = Join-Path $outInstaller 'iscc.log'
-    & $iscc @args *> $log
+    & $iscc @isccArgs *> $log
     $code = $LASTEXITCODE
     if ($code -ne 0) {
         Get-Content -LiteralPath $log -Tail 30 | ForEach-Object { Write-Wv2Log ('  ' + $_) 'err' }

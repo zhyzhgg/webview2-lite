@@ -203,6 +203,7 @@ function Get-Wv2OptimizeState {
     $pendingFrozen = New-Object System.Collections.ArrayList
     $pendingEdge = New-Object System.Collections.ArrayList
     $unknown = New-Object System.Collections.ArrayList
+    $hints = New-Object System.Collections.ArrayList
 
     foreach ($s in $services) {
         if ($s.exists -and $s.startType -ne 'Disabled') { [void]$pendingFrozen.Add("服务 $($s.name) 仍为 $($s.startType)") }
@@ -215,8 +216,13 @@ function Get-Wv2OptimizeState {
             [void]$unknown.Add(("目录 {0} —— ACL 不可读（需提权复核）" -f $d.path))
             continue
         }
-        $why = if (-not $d.exists) { '目录不存在（更新器可自行重建，故需占位 + 封堵）' } else { '目录存在但未封堵' }
-        [void]$pendingFrozen.Add(("目录 {0} —— {1}" -f $d.path, $why))
+        if (-not $d.exists) {
+            # 目录被删除本身也算一种处理（"删除"模式就是这个结果），不列入欠账；
+            # 但"空目录 + 封堵"更硬（更新器以 SYSTEM 运行时能重建目录），作为建议单独提示。
+            [void]$hints.Add(("目录 {0} 不存在：若想更硬，可改为空目录 + 封堵" -f $d.path))
+            continue
+        }
+        [void]$pendingFrozen.Add(("目录 {0} —— 目录存在但未封堵" -f $d.path))
     }
 
     foreach ($p in $policies) {
@@ -241,6 +247,7 @@ function Get-Wv2OptimizeState {
         pending       = @($pendingFrozen)      # 冻结组（主目标）
         pendingExtra  = @($pendingEdge)        # 阻止 Edge 装回（可选目标）
         unknown       = @($unknown)            # 需提权才能判定
+        hints         = @($hints)              # 不影响达标、但更稳的做法
         optimized     = ($pendingFrozen.Count -eq 0)
         edgeBlocked   = ($pendingEdge.Count -eq 0)
     }
@@ -442,6 +449,10 @@ function Invoke-Wv2Optimize {
             Write-Wv2Log ('阻止 Edge 装回（可选组）仍有 ' + $state.pendingExtra.Count + ' 条') 'warn'
             $state.pendingExtra | ForEach-Object { Write-Wv2Log ("  - " + $_) 'warn' }
         }
+        if ($state.hints -and $state.hints.Count -gt 0) {
+            Write-Wv2Log ('建议（不影响达标）：' + $state.hints.Count + ' 条') 'warn'
+            $state.hints | ForEach-Object { Write-Wv2Log ("  ~ " + $_) 'warn' }
+        }
         if ($state.unknown.Count -gt 0) {
             Write-Wv2Log ('需提权才能判定 ' + $state.unknown.Count + ' 项') 'warn'
             $state.unknown | ForEach-Object { Write-Wv2Log ("  ? " + $_) 'warn' }
@@ -480,6 +491,28 @@ function Undo-Wv2Optimize {
             Write-Wv2Log ("已移除策略 {0} 视图 {1}" -f $p.name, $p.view) 'ok'
         }
     }
+    foreach ($rv in @($u.regvalues)) {
+        if (-not $rv.key -or -not $rv.name) { continue }
+        $rvView = if ($rv.view) { [string]$rv.view } else { '32' }
+        if ($WhatIf) { Write-Wv2Log ("[计划] 还原注册表值 {0} 视图 {1}\{2} = {3}" -f $rv.name, $rvView, $rv.key, $(if ($rv.existed) { $rv.value } else { '删除' })) ; continue }
+        try {
+            $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+                [Microsoft.Win32.RegistryHive]::LocalMachine,
+                $(if ($rvView -eq '32') { [Microsoft.Win32.RegistryView]::Registry32 } else { [Microsoft.Win32.RegistryView]::Registry64 }))
+            $k = $base.OpenSubKey([string]$rv.key, $true)
+            if ($k) {
+                try {
+                    if ($rv.existed) { $k.SetValue([string]$rv.name, [int]$rv.value, [Microsoft.Win32.RegistryValueKind]::DWord) }
+                    else { $k.DeleteValue([string]$rv.name, $false) }
+                } finally { $k.Close() }
+                Write-Wv2Log ("已还原注册表值：视图 $rvView\$($rv.key)\$($rv.name)") 'ok'
+            } else {
+                Write-Wv2Log ("注册表键不存在，跳过：视图 $rvView\$($rv.key)") 'warn'
+            }
+            $base.Close()
+        } catch { Write-Wv2Log ("还原注册表值失败：$($_.Exception.Message)") 'warn' }
+    }
+
     foreach ($s in @($u.services)) {
         if (-not $s.name) { continue }
         $cur = Get-Service -Name $s.name -ErrorAction SilentlyContinue

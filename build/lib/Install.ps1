@@ -264,7 +264,8 @@ function Install-Wv2Runtime {
     Write-Wv2ClientRegistry -Version $Version -Location $InstallRoot
 
     # 旧版本清理（只留最近 KeepOld 个，含本次）
-    [void](Remove-Wv2OldVersions -InstallRoot $InstallRoot -KeepOld $KeepOld)
+    $removed = @(Remove-Wv2OldVersions -InstallRoot $InstallRoot -KeepOld $KeepOld)
+    $result | Add-Member -NotePropertyName removedVersions -NotePropertyValue @($removed) -Force
 
     $result.status = 'ok'
     return $result

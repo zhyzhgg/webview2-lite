@@ -373,6 +373,43 @@ Test-Case 'B5 联动模式：27 个硬链接 + 2 个实拷，Edge 目录被移�
     }
 }
 
+Test-Case 'B9 联动幂等：第二次跑应报 up-to-date 且不破坏链接' {
+    $root = Join-Path $env:TEMP ('wv2idem-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
+    try {
+        $out = & (Join-Path $repoRoot 'tests\make-fixture.ps1') -Version $fixtureVer -OutDir (Join-Path $root 'fx')
+        $payload = @($out | Where-Object { Test-Path -LiteralPath $_ })[-1]
+        $profile = Get-Wv2Profile -Version $fixtureVer
+        $edgeVer = Join-Path $root ('Edge\' + $fixtureVer)
+        foreach ($f in ($profile.files | Where-Object { $_.linkMode -eq 'link' })) {
+            $ed = Join-Path $edgeVer $f.target
+            $edd = Split-Path -Parent $ed
+            if (-not (Test-Path -LiteralPath $edd)) { New-Item -ItemType Directory -Force -Path $edd | Out-Null }
+            Copy-Item -LiteralPath (Join-Path $payload $f.target) -Destination $ed -Force
+        }
+        $instRoot = Join-Path $root 'WebView\Application'
+        New-Item -ItemType Directory -Force -Path $instRoot | Out-Null
+        $resJson = Join-Path $root 'link.json'
+
+        & (Join-Path $repoRoot 'tools\wv2lite.ps1') -Action Link -Version $fixtureVer -EdgeRoot $root `
+            -FallbackDir $payload -InstallRoot $instRoot -SkipRegistry -AllowRunning -Result $resJson -Quiet *> $null
+        Assert-Equal 0 $LASTEXITCODE '第一次 Link 应成功'
+        $first = Read-Wv2Json -Path $resJson
+        Assert-Equal 'ok' $first.status '第一次应为 ok'
+
+        & (Join-Path $repoRoot 'tools\wv2lite.ps1') -Action Link -Version $fixtureVer -EdgeRoot $root `
+            -FallbackDir $payload -InstallRoot $instRoot -SkipRegistry -AllowRunning -Result $resJson -Quiet *> $null
+        Assert-Equal 10 $LASTEXITCODE '第二次应返回 10（已是最新）'
+        $second = Read-Wv2Json -Path $resJson
+        Assert-Equal 'up-to-date' $second.status '第二次 status 应为 up-to-date'
+
+        $target = Join-Path $instRoot $fixtureVer
+        Assert-Equal 29 @(Get-ChildItem $target -Recurse -File).Count '文件数不应变化'
+        Assert-Equal 2 @(& fsutil.exe hardlink list (Join-Path $target 'msedge.dll') 2>&1 | Where-Object { $_ }).Count '链接仍应在'
+    } finally {
+        Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Test-Case 'B8 目标目录已是完整副本时，Link 必须识别成"非联动"并重建' {
     $root = Join-Path $env:TEMP ('wv2relink-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
     try {

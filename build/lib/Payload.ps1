@@ -92,9 +92,11 @@ function Expand-Wv2Payload {
     if ($Source.Kind -eq 'zip') {
         Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
         $zip = $Source.Archive
+        $ownArchive = $false
         try {
             if (-not $zip) {
                 $zip = [IO.Compression.ZipFile]::OpenRead($Source.Path)
+                $ownArchive = $true
             }
             foreach ($f in $Profile.files) {
                 $key = $f.rel
@@ -117,7 +119,7 @@ function Expand-Wv2Payload {
                 [void]$written.Add([pscustomobject]@{ rel = $f.target; size = $size; sha256 = $hash })
                 Write-Verbose ("  + {0} ({1})" -f $f.target, (Format-Wv2Size $size))
             }
-        } finally { $zip.Dispose() }
+        } finally { if ($ownArchive) { $zip.Dispose() } }
     }
     else {
         foreach ($f in $Profile.files) {

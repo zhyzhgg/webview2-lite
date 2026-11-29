@@ -117,7 +117,11 @@ function Install-Wv2LinkedRuntime {
             if ((Get-Wv2HardLinkCount -Path $fp) -lt 2) { $looksLinked = $false; break }
         }
     }
-    if ($looksLinked -and $reg -and $reg.version -eq $Version -and -not $Force) {
+    # -SkipRegistry（测试/离线场景）下没有注册表可比，只看文件状态
+    $regOk = $false
+    if ($SkipRegistry) { $regOk = $true }
+    elseif ($reg -and $reg.version -eq $Version) { $regOk = $true }
+    if ($looksLinked -and $regOk -and -not $Force) {
         Write-Wv2Log ("已是同版本联动目录：{0}" -f $target) 'warn'
         $result.status = 'up-to-date'
         return $result

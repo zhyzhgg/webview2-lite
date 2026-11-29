@@ -140,6 +140,10 @@ try {
             foreach ($p in $st.optimize.pending) { Write-Wv2Log ("  ! " + $p) 'warn' }
             Write-Wv2Log ("阻止 Edge 装回（可选）：{0}" -f $(if ($st.optimize.edgeBlocked) { '达标' } else { '待办 ' + $st.optimize.pendingExtra.Count + ' 条' }))
             foreach ($p in $st.optimize.pendingExtra) { Write-Wv2Log ("  - " + $p) }
+            if ($st.optimize.hints -and $st.optimize.hints.Count -gt 0) {
+                Write-Wv2Log ("建议（不影响达标）：{0} 条" -f $st.optimize.hints.Count)
+                foreach ($h in $st.optimize.hints) { Write-Wv2Log ("  ~ " + $h) }
+            }
             if ($st.optimize.unknown.Count -gt 0) {
                 Write-Wv2Log ("需提权才能判定：{0} 项" -f $st.optimize.unknown.Count)
                 foreach ($p in $st.optimize.unknown) { Write-Wv2Log ("  ? " + $p) }
@@ -161,6 +165,7 @@ try {
                 pending_frozen = $st.optimize.pending.Count
                 pending_edge   = $st.optimize.pendingExtra.Count
                 unknown        = $st.optimize.unknown.Count
+                hints          = $(if ($st.optimize.hints) { $st.optimize.hints.Count } else { 0 })
                 harden_dirs    = (($st.optimize.dirs | Where-Object { $_.hardened -eq $true } | ForEach-Object { $_.path }) -join ';')
             }
             Write-ResultAndExit -ResultObject $obj -Code 0
@@ -235,8 +240,13 @@ try {
                     $obj | Add-Member -NotePropertyName removedVersions -NotePropertyValue @($removed) -Force
                 }
             } else {
-                $obj = Install-Wv2Runtime -StageDir $StageDir -Version $Version -InstallRoot $InstallRoot -KeepOld $KeepOld -Force:$Force -WhatIf:$WhatIf
-                $obj.action = 'install'
+                $rt = Install-Wv2Runtime -StageDir $StageDir -Version $Version -InstallRoot $InstallRoot -KeepOld $KeepOld -Force:$Force -WhatIf:$WhatIf
+                # 只搬该搬的字段：整体覆盖会丢掉前面收集的 running/closed
+                $obj.previousVersion = $rt.previousVersion
+                $obj.installedPath = $rt.installedPath
+                $obj.status = $rt.status
+                $obj.mode = $rt.mode
+                $obj | Add-Member -NotePropertyName removedVersions -NotePropertyValue @($rt.removedVersions) -Force
             }
             if ($obj.status -eq 'up-to-date') {
                 Write-ResultAndExit -ResultObject $obj -Code 10
@@ -470,7 +480,7 @@ try {
                         $obj | Add-Member -NotePropertyName reason -NotePropertyValue 'running-apps' -Force
                         Write-ResultAndExit -ResultObject $obj -Code 41
                     }
-                } elseif ($targetInUse) {
+                } elseif ($targetInUse -and -not $WhatIf) {
                     $obj.status = 'failed'; $obj.errors = @('目标版本目录已被占用（覆盖需要先关闭程序）')
                     $obj | Add-Member -NotePropertyName reason -NotePropertyValue 'running-apps' -Force
                     Write-Wv2Log '已中止：目标目录正被使用，请加 -Close 或换新版本目录' 'err'
@@ -496,7 +506,16 @@ try {
             $obj | Add-Member -NotePropertyName edgeDir -NotePropertyValue $lr.edgeDir -Force
             $obj | Add-Member -NotePropertyName sameVolume -NotePropertyValue $lr.sameVolume -Force
 
-            if ($lr.status -eq 'up-to-date') { Write-ResultAndExit -ResultObject $obj -Code 10 }
+            if ($lr.status -eq 'up-to-date') {
+                $obj.status = 'up-to-date'
+                Write-Wv2Log '已是同版本联动目录，无需重建' 'ok'
+                Write-ResultAndExit -ResultObject $obj -Code 10
+            }
+            if ($lr.status -eq 'planned') {
+                $obj.status = 'ok'
+                Write-Wv2Log '（演练模式：只列计划，未改任何文件）' 'warn'
+                Write-ResultAndExit -ResultObject $obj -Code 0
+            }
             $obj.status = 'ok'
             Write-Wv2Log ("联动完成：{0}（链接 {1} / 实拷 {2}）" -f $Version, @($lr.linked).Count, @($lr.copied).Count) 'ok'
             Write-SimpleOut -Path $SimpleOut -Pairs @{
