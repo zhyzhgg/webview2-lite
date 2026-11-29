@@ -9,15 +9,15 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '指定版本号（如 158.0.4370.45）；留空=自动取最新'
+        description: '要构建的版本号，如 158.0.4370.45。一般留空 = 自动用最新版'
         type: string
         required: false
       zip_url:
-        description: '指定 Edge 载荷 zip 直链（留空=按版本去目录里取）；填了必须同时填 version'
+        description: '一般留空。只有"手上已有某个版本的 zip 下载链接、想拿它来构建"时才填，并在上面 version 里写清它对应的版本号（文件名里看不出，必须你填）'
         type: string
         required: false
       force:
-        description: '即使已存在同版本 Release 也重建'
+        description: '同版本的 Release 已存在时，仍然重建并覆盖'
         type: boolean
         default: false
 
@@ -35,42 +35,79 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: 解析最新 Edge Stable（bibica 目录，多镜像回退）
+      - name: 解析版本与载荷地址
         id: ver
         shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          $ErrorActionPreference = 'Stop'
+
+          # 用 Invoke-WebRequest 拿文本再自己 ConvertFrom-Json：
+          # raw.githubusercontent 返回 text/plain，Invoke-RestMethod 会当字符串返回，取 .channels 就拿到空值。
+          function Get-Json([string]$Url, [hashtable]$Headers) {
+            $resp = Invoke-WebRequest -Uri $Url -TimeoutSec 40 -UseBasicParsing -Headers $Headers
+            return ([string]$resp.Content | ConvertFrom-Json)
+          }
+
           $wantVer = "${{ inputs.version }}".Trim()
           $wantZip = "${{ inputs.zip_url }}".Trim()
-          if ($wantZip -and -not $wantVer) { throw '填了 zip_url 就必须同时填 version' }
+          if ($wantZip -and -not $wantVer) { throw '填了 zip_url 就必须同时填 version（文件名里看不出对应版本）' }
           if ($wantZip) {
             Write-Host "使用指定载荷：$wantZip"
             "version=$wantVer" | Out-File $env:GITHUB_OUTPUT -Append
-            "zip=$wantZip"    | Out-File $env:GITHUB_OUTPUT -Append
+            "zip=$wantZip"     | Out-File $env:GITHUB_OUTPUT -Append
             exit 0
           }
+
+          $ver = ''
+          $zip = ''
+
+          # 路线 A：第三方目录（含 download_url）
           $urls = @(
             'https://raw.githubusercontent.com/bibicadotnet/edge-portable-chrome-next-mini/refs/heads/main/latest-versions.json',
             'https://cdn.jsdelivr.net/gh/bibicadotnet/edge-portable-chrome-next-mini@main/latest-versions.json',
             'https://ghproxy.net/https://raw.githubusercontent.com/bibicadotnet/edge-portable-chrome-next-mini/main/latest-versions.json',
-            'https://gh-proxy.com/https://raw.githubusercontent.com/bibicadotnet/edge-portable-chrome-next-mini/main/latest-versions.json',
-            'https://raw.gitmirror.com/bibicadotnet/edge-portable-chrome-next-mini/main/latest-versions.json'
+            'https://gh-proxy.com/https://raw.githubusercontent.com/bibicadotnet/edge-portable-chrome-next-mini/main/latest-versions.json'
           )
-          $j = $null
           foreach ($u in $urls) {
-            try { $j = Invoke-RestMethod -Uri $u -TimeoutSec 30; if ($j.channels.stable.version) { break } } catch { Write-Host "镜像失败：$u" }
+            try {
+              $j = Get-Json $u @{}
+              $v = [string]$j.channels.stable.version
+              $d = [string]$j.channels.stable.download_url
+              if ($v -match '^\d+\.\d+\.\d+\.\d+$' -and $d) {
+                $ver = $v; $zip = $d
+                Write-Host "目录：$u → $ver"
+                break
+              }
+              Write-Host "目录返回内容不可用：$u"
+            } catch { Write-Host "目录失败：$u（$($_.Exception.Message)）" }
           }
-          if (-not $j) { throw '无法解析版本目录' }
-          $v = $j.channels.stable.version
-          $dl = $j.channels.stable.download_url
-          if ($v -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw "版本号异常：$v" }
+
+          # 路线 B：GitHub Releases API（用 runner 自带的 token，避免匿名限流）
+          if (-not $ver) {
+            try {
+              $h = @{}
+              if ($env:GITHUB_TOKEN) { $h['Authorization'] = "Bearer $env:GITHUB_TOKEN" }
+              $rel = Get-Json 'https://api.github.com/repos/bibicadotnet/edge-portable-chrome-next-mini/releases/latest' $h
+              $tag = [string]$rel.tag_name
+              $asset = @($rel.assets | Where-Object { $_.name -like '*.zip' })[0]
+              if ($tag -match '(\d+\.\d+\.\d+\.\d+)' -and $asset) {
+                $ver = $matches[1]
+                $zip = [string]$asset.browser_download_url
+                Write-Host "Releases API：$tag → $ver"
+              }
+            } catch { Write-Host "Releases API 失败：$($_.Exception.Message)" }
+          }
+
+          if (-not $ver) { throw '两条路都没拿到版本：目录镜像与 Releases API 均失败（见上面的日志）' }
           if ($wantVer) {
-            $v = $wantVer
-            Write-Host "使用指定版本：$v（载荷仍取目录里的最新 zip，请确认版本一致）"
-          } else {
-            Write-Host "最新 Edge Stable：$v"
+            if ($wantVer -ne $ver) { throw "指定的 version=$wantVer 与目录里的最新版 $ver 不一致；要构建旧版本请同时填 zip_url" }
           }
-          "version=$v" | Out-File $env:GITHUB_OUTPUT -Append
-          "zip=$dl"     | Out-File $env:GITHUB_OUTPUT -Append
+          Write-Host "版本：$ver"
+          Write-Host "载荷：$zip"
+          "version=$ver" | Out-File $env:GITHUB_OUTPUT -Append
+          "zip=$zip"     | Out-File $env:GITHUB_OUTPUT -Append
 
       - name: 判断 Release 是否已存在
         id: exists

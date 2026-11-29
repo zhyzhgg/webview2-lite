@@ -373,6 +373,42 @@ Test-Case 'B5 联动模式：27 个硬链接 + 2 个实拷，Edge 目录被移�
     }
 }
 
+Test-Case 'B10 只给 -PayloadZip 也能联动（无需先下 187 MB 安装包）' {
+    $root = Join-Path $env:TEMP ('wv2zipfb-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
+    try {
+        $out = & (Join-Path $repoRoot 'tests\make-fixture.ps1') -Version $fixtureVer -OutDir $root -AsZip
+        $payload = @($out | Where-Object { Test-Path -LiteralPath $_ })[-1]
+        $zip = Join-Path $root 'fixture.zip'
+        Assert-True (Test-Path -LiteralPath $zip) '应生成 fixture.zip'
+
+        $profile = Get-Wv2Profile -Version $fixtureVer
+        $edgeVer = Join-Path $root ('Edge\' + $fixtureVer)
+        foreach ($f in ($profile.files | Where-Object { $_.linkMode -eq 'link' })) {
+            $ed = Join-Path $edgeVer $f.target
+            $edd = Split-Path -Parent $ed
+            if (-not (Test-Path -LiteralPath $edd)) { New-Item -ItemType Directory -Force -Path $edd | Out-Null }
+            Copy-Item -LiteralPath (Join-Path $payload $f.target) -Destination $ed -Force
+        }
+        $instRoot = Join-Path $root 'WebView\Application'
+        New-Item -ItemType Directory -Force -Path $instRoot | Out-Null
+        $resJson = Join-Path $root 'link.json'
+
+        & (Join-Path $repoRoot 'tools\wv2lite.ps1') -Action Link -Version $fixtureVer -EdgeRoot $root `
+            -PayloadZip $zip -InstallRoot $instRoot -SkipRegistry -AllowRunning -Result $resJson -Quiet *> $null
+        Assert-Equal 0 $LASTEXITCODE '带 -PayloadZip 的联动应成功'
+
+        $res = Read-Wv2Json -Path $resJson
+        Assert-Equal 'ok' $res.status 'status'
+        Assert-Equal 27 @($res.linked).Count '链接数'
+        Assert-Equal 2 @($res.copied).Count '实拷数（来自 zip）'
+        $target = Join-Path $instRoot $fixtureVer
+        Assert-Equal 29 @(Get-ChildItem $target -Recurse -File).Count '文件数'
+        Assert-True (Test-Path -LiteralPath (Join-Path $target 'msedgewebview2.exe')) '实拷文件应就位'
+    } finally {
+        Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Test-Case 'B9 联动幂等：第二次跑应报 up-to-date 且不破坏链接' {
     $root = Join-Path $env:TEMP ('wv2idem-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
     try {

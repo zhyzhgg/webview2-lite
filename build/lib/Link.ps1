@@ -62,6 +62,48 @@ function Resolve-Wv2EdgeVersionDir {
     throw "找不到 Edge 版本目录：$EdgeRoot（期望 …\Edge\$Version\msedge.dll）"
 }
 
+function Expand-Wv2FallbackFromZip {
+    <#
+      .SYNOPSIS
+        从 Edge 载荷 zip 里直接抽出"必须实拷"的那几个文件（默认 msedgewebview2.exe、Locales\zh-TW.pak）。
+      .DESCRIPTION
+        面板更新完 Edge 后会瘦身，把这几个文件删掉；手边没有安装包时，直接给 zip 让它自己取，
+        就不必先下一个 187 MB 的安装包。
+    #>
+    param(
+        [Parameter(Mandatory)][string]$ZipPath,
+        [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)]$Profile,
+        [Parameter(Mandatory)][string]$OutDir
+    )
+    if (-not (Test-Path -LiteralPath $ZipPath)) { throw "载荷 zip 不存在：$ZipPath" }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop
+    $wanted = @($Profile.files | Where-Object { $_.linkMode -eq 'copy' } | ForEach-Object { $_.target })
+    $zip = [IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        $got = New-Object System.Collections.ArrayList
+        foreach ($e in $zip.Entries) {
+            $full = ($e.FullName -replace '/', '\')
+            if ($full -notmatch ('(^|\\)' + [regex]::Escape($Version) + '\\')) { continue }
+            $idx = $full.IndexOf($Version + '\', [StringComparison]::OrdinalIgnoreCase)
+            if ($idx -lt 0) { continue }
+            $rel = $full.Substring($idx + $Version.Length + 1)
+            if (-not $rel -or $wanted -notcontains $rel) { continue }
+            $dst = Join-Path $OutDir $rel
+            $dstDir = Split-Path -Parent $dst
+            if (-not (Test-Path -LiteralPath $dstDir)) { New-Item -ItemType Directory -Force -Path $dstDir | Out-Null }
+            [void][IO.Compression.ZipFileExtensions]::ExtractToFile($e, $dst, $true)
+            [void]$got.Add($rel)
+        }
+        $missing = @($wanted | Where-Object { $got -notcontains $_ })
+        if ($missing.Count -gt 0) {
+            throw ("zip 里缺少 fallback 文件：{0}（检查版本号是否与 zip 匹配）" -f ($missing -join ', '))
+        }
+        Write-Wv2Log ("已从 zip 取出 {0} 个需实拷的文件" -f $got.Count) 'ok'
+        return $OutDir
+    } finally { $zip.Dispose() }
+}
+
 function Install-Wv2LinkedRuntime {
     <#
       .SYNOPSIS

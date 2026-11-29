@@ -42,6 +42,20 @@ WebView2Lite-Setup-<ver>-x64.exe                              交互式向导（
 WebView2Lite-Setup-<ver>-x64.exe /VERYSILENT /RESULT=<json>   静默，结果写 JSON
 ```
 
+## 已装过之后，Edge 更新了怎么落地
+
+面板（或手工）把便携 Edge 更新到新版本后，WebView2 还指着旧版本。**一条命令**就能跟上，不需要下载我们这个仓库的安装包：
+
+```powershell
+.\tools\wv2lite.ps1 -Action Link -Version <新版本号> `
+  -EdgeRoot "<便携包根>" `            # 例如 C:\App\Edge_Portable
+  -PayloadZip "<这次的 Edge zip>" `   # 手边有 zip 就给，会自动抽出必须实拷的 2 个文件
+  -Close -ForceClose
+```
+
+它做四件事：建 27 条硬链接 → 从 zip 抽出 2 个实拷文件 → 把 `Clients pv` 翻到新版本 → 清掉旧版本目录。
+不想用硬链接、要完整副本时，改用仓库 Release 里的安装包跑一次即可（约 187 MB）。
+
 ## 在 GitHub 上构建（日常就这么点事）
 
 前置（只需一次）：仓库 **Settings → Actions → General → Workflow permissions** 选 **Read and write**，否则最后一步 `gh release create` 会 403。

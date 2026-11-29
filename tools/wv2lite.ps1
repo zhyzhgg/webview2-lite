@@ -44,6 +44,7 @@ param(
 
     [string]$EdgeRoot,
     [string]$FallbackDir,
+    [string]$PayloadZip,
     [switch]$SkipRegistry,
     [switch]$AlreadyPlaced,
     [switch]$Close,
@@ -490,15 +491,36 @@ try {
                 }
             }
 
+            # 没给 -FallbackDir 但给了 -PayloadZip：直接从 zip 里抽那两个必须实拷的文件
+            $fbDir = $FallbackDir
+            $tempFb = $null
+            if (-not $fbDir -and $PayloadZip) {
+                $tempFb = Join-Path $env:TEMP ('wv2fb-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
+                New-Item -ItemType Directory -Force -Path $tempFb | Out-Null
+                try {
+                    $prof = Get-Wv2Profile -Version $Version
+                    [void](Expand-Wv2FallbackFromZip -ZipPath $PayloadZip -Version $Version -Profile $prof -OutDir $tempFb)
+                    $fbDir = $tempFb
+                } catch {
+                    Remove-Item -LiteralPath $tempFb -Recurse -Force -ErrorAction SilentlyContinue
+                    $obj.status = 'failed'
+                    $obj.errors = @($_.Exception.Message)
+                    Write-Wv2Log ('从 zip 取 fallback 失败：' + $_.Exception.Message) 'err'
+                    Write-ResultAndExit -ResultObject $obj -Code 20
+                }
+            }
+
             $lr = $null
             try {
                 $lr = Install-Wv2LinkedRuntime -EdgeRoot $EdgeRoot -Version $Version -InstallRoot $InstallRoot `
-                        -FallbackDir $FallbackDir -Force:$Force -SkipRegistry:$SkipRegistry -WhatIf:$WhatIf
+                        -FallbackDir $fbDir -Force:$Force -SkipRegistry:$SkipRegistry -WhatIf:$WhatIf
             } catch {
                 $obj.status = 'failed'
                 $obj.errors = @($_.Exception.Message)
                 Write-Wv2Log ('联动失败：' + $_.Exception.Message) 'err'
                 Write-ResultAndExit -ResultObject $obj -Code 20
+            } finally {
+                if ($tempFb) { Remove-Item -LiteralPath $tempFb -Recurse -Force -ErrorAction SilentlyContinue }
             }
 
             $obj | Add-Member -NotePropertyName linked -NotePropertyValue @($lr.linked) -Force
@@ -518,6 +540,10 @@ try {
             }
             $obj.status = 'ok'
             Write-Wv2Log ("联动完成：{0}（链接 {1} / 实拷 {2}）" -f $Version, @($lr.linked).Count, @($lr.copied).Count) 'ok'
+            if (-not $SkipRegistry) {
+                $removed = @(Remove-Wv2OldVersions -InstallRoot (Split-Path -Parent $obj.installedPath) -KeepOld $KeepOld)
+                $obj | Add-Member -NotePropertyName removedVersions -NotePropertyValue @($removed) -Force
+            }
             Write-SimpleOut -Path $SimpleOut -Pairs @{
                 status = 'ok'
                 version = $Version
