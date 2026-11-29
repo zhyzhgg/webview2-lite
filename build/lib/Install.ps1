@@ -265,9 +265,10 @@ function Get-Wv2Status {
     return [pscustomobject]@{
         registered   = $reg
         versions     = @($dirs | ForEach-Object {
-                            $sum = (Get-ChildItem -LiteralPath $_.FullName -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
-                            if ($null -eq $sum) { $sum = 0 }
-                            [pscustomobject]@{ name = $_.Name; bytes = [long]$sum }
+                            # 不要复用 $sum：外面那个 $sum 是运行汇总，循环里改名避免遮蔽
+                            $fileBytes = (Get-ChildItem -LiteralPath $_.FullName -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+                            if ($null -eq $fileBytes) { $fileBytes = 0 }
+                            [pscustomobject]@{ name = $_.Name; bytes = [long]$fileBytes }
                         })
         running      = $sum.items
         runningTotal = $sum.total

@@ -171,6 +171,15 @@ Test-Case 'A11 相对路径：8.3 短名根下也要给对（CI 上踩过 x64\ �
     }
 }
 
+Test-Case 'A12 CLI 在 Windows PowerShell 5.1 下能真正跑起来（端到端冒烟：Status）' {
+    $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    if (-not (Test-Path -LiteralPath $ps51)) { throw '找不到 Windows PowerShell 5.1' }
+    $cli = Join-Path $repoRoot 'tools\wv2lite.ps1'
+    $out = & $ps51 -NoProfile -ExecutionPolicy Bypass -File $cli -Action Status 2>&1
+    $code = $LASTEXITCODE
+    Assert-Equal 0 $code ('Status 在 5.1 下应成功；输出尾部：' + (($out | Select-Object -Last 6) -join ' / '))
+}
+
 Write-Host "`n=== B 构造级（假包，不碰真机） ===" -ForegroundColor Cyan
 
 $fixtureRoot = Join-Path $env:TEMP ('wv2-fixture-' + [guid]::NewGuid().ToString('n'))
