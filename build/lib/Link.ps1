@@ -104,10 +104,26 @@ function Install-Wv2LinkedRuntime {
     }
 
     $reg = Get-Wv2RegisteredVersion
-    if ((Test-Path -LiteralPath $target) -and $reg -and $reg.version -eq $Version -and -not $Force) {
+
+    # 目录存在 + 版本一致 ≠ 已经是联动：可能只是完整副本（安装器铺的）。
+    # 抽查几个"应链接"的文件，硬链接数必须 >= 2，否则视为需要重建。
+    $looksLinked = $false
+    if (Test-Path -LiteralPath $target) {
+        $sample = @($profile.files | Where-Object { $_.linkMode -eq 'link' } | Select-Object -First 5)
+        $looksLinked = $true
+        foreach ($f in $sample) {
+            $fp = Join-Path $target $f.target
+            if (-not (Test-Path -LiteralPath $fp)) { $looksLinked = $false; break }
+            if ((Get-Wv2HardLinkCount -Path $fp) -lt 2) { $looksLinked = $false; break }
+        }
+    }
+    if ($looksLinked -and $reg -and $reg.version -eq $Version -and -not $Force) {
         Write-Wv2Log ("已是同版本联动目录：{0}" -f $target) 'warn'
         $result.status = 'up-to-date'
         return $result
+    }
+    if ((Test-Path -LiteralPath $target) -and -not $looksLinked) {
+        Write-Wv2Log "同版本目录存在但不是硬链接（完整副本），将重建为联动目录" 'warn'
     }
 
     # 逐条分类：能链接的、要实拷的、缺的

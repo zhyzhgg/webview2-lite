@@ -393,8 +393,9 @@ try {
             $obj.previousVersion = if ($reg) { $reg.version } else { $null }
             $obj.installedPath = Join-Path $(if ($InstallRoot) { $InstallRoot } else { Get-Wv2ApplicationRoot }) $Version
 
-            # 建链接本身不碰在跑的文件：只有"目标版本目录已存在、要被覆盖"时才必须关闭程序
+            # 只有"真的有进程在用这个版本目录"才需要关闭；目录存在但没人用可以直接重建
             $targetExists = Test-Path -LiteralPath $obj.installedPath
+            $targetInUse = if ($targetExists) { Test-Wv2VersionInUse -VersionDir $obj.installedPath } else { $false }
             $sum = Get-Wv2RunningSummary
             $obj.running = @($sum.items)
             if ($sum.total -gt 0) {
@@ -407,13 +408,13 @@ try {
                         $obj | Add-Member -NotePropertyName reason -NotePropertyValue 'running-apps' -Force
                         Write-ResultAndExit -ResultObject $obj -Code 41
                     }
-                } elseif ($targetExists) {
+                } elseif ($targetInUse) {
                     $obj.status = 'failed'; $obj.errors = @('目标版本目录已被占用（覆盖需要先关闭程序）')
                     $obj | Add-Member -NotePropertyName reason -NotePropertyValue 'running-apps' -Force
                     Write-Wv2Log '已中止：目标目录正被使用，请加 -Close 或换新版本目录' 'err'
                     Write-ResultAndExit -ResultObject $obj -Code 41
                 } else {
-                    Write-Wv2Log '新建版本目录，不打断在跑的程序' 'warn'
+                    Write-Wv2Log '目标目录没有进程占用，继续（不打断其它程序）' 'warn'
                 }
             }
 

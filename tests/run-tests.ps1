@@ -373,6 +373,50 @@ Test-Case 'B5 联动模式：27 个硬链接 + 2 个实拷，Edge 目录被移�
     }
 }
 
+Test-Case 'B8 目标目录已是完整副本时，Link 必须识别成"非联动"并重建' {
+    $root = Join-Path $env:TEMP ('wv2relink-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
+    try {
+        $out = & (Join-Path $repoRoot 'tests\make-fixture.ps1') -Version $fixtureVer -OutDir (Join-Path $root 'fx')
+        $payload = @($out | Where-Object { Test-Path -LiteralPath $_ })[-1]
+        $profile = Get-Wv2Profile -Version $fixtureVer
+
+        # 先造 Edge 树（链接源：27 个可链接文件）
+        $edgeVer = Join-Path $root ('Edge\' + $fixtureVer)
+        foreach ($f in ($profile.files | Where-Object { $_.linkMode -eq 'link' })) {
+            $ed = Join-Path $edgeVer $f.target
+            $edd = Split-Path -Parent $ed
+            if (-not (Test-Path -LiteralPath $edd)) { New-Item -ItemType Directory -Force -Path $edd | Out-Null }
+            Copy-Item -LiteralPath (Join-Path $payload $f.target) -Destination $ed -Force
+        }
+
+        # 目标目录再铺成"完整副本"（模拟安装器铺的文件）
+        $instRoot = Join-Path $root 'WebView\Application'
+        $target = Join-Path $instRoot $fixtureVer
+        New-Item -ItemType Directory -Force -Path $target | Out-Null
+        foreach ($f in $profile.files) {
+            $d = Join-Path $target $f.target
+            $dd = Split-Path -Parent $d
+            if (-not (Test-Path -LiteralPath $dd)) { New-Item -ItemType Directory -Force -Path $dd | Out-Null }
+            Copy-Item -LiteralPath (Join-Path $payload $f.target) -Destination $d -Force
+        }
+        $before = @(& fsutil.exe hardlink list (Join-Path $target 'msedge.dll') 2>&1 | Where-Object { $_ })
+        Assert-Equal 1 $before.Count '前置条件：应该是单路径（完整副本）'
+
+        $resJson = Join-Path $root 'link.json'
+        & (Join-Path $repoRoot 'tools\wv2lite.ps1') -Action Link -Version $fixtureVer -EdgeRoot $root `
+            -FallbackDir $payload -InstallRoot $instRoot -SkipRegistry -AllowRunning -Result $resJson -Quiet *> $null
+        Assert-Equal 0 $LASTEXITCODE 'Link 退出码'
+
+        $res = Read-Wv2Json -Path $resJson
+        Assert-Equal 'ok' $res.status '不应判为 up-to-date'
+        Assert-Equal 27 @($res.linked).Count '应重建出 27 个硬链接'
+        $after = @(& fsutil.exe hardlink list (Join-Path $target 'msedge.dll') 2>&1 | Where-Object { $_ })
+        Assert-Equal 2 $after.Count '重建后 msedge.dll 应有两条路径'
+    } finally {
+        Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Write-Host "`n=== C 真实比对（需要 artifacts 与已安装目录） ===" -ForegroundColor Cyan
 $installedRoot = Get-Wv2ApplicationRoot
 $installedDirs = @()

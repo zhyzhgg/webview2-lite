@@ -135,6 +135,7 @@ function Stop-Wv2RunningProcesses {
     $sum2 = Get-Wv2RunningSummary -InstallRoot $InstallRoot
     if ($sum2.total -gt 0 -and $Mode -eq 'force') {
         foreach ($proc in $sum2.processes) {
+            if (-not (Get-Process -Id $proc.pid -ErrorAction SilentlyContinue)) { continue }
             try {
                 Stop-Process -Id $proc.pid -Force -ErrorAction Stop
                 [void]$closed.Add([pscustomobject]@{ pid = $proc.pid; host = $proc.host; how = 'force' })
