@@ -84,6 +84,8 @@ function Invoke-BuildOnly {
                     Sort-Object | Select-Object -First 12)
         Write-Wv2Log ('实际前 12 项：' + ($actual -join ' | ')) 'err'
         Write-Wv2Log ('源 zip 目录前缀：' + $src.Prefix + '；条目数 ' + $src.Count) 'err'
+        Write-Wv2Log ('stageDir=[' + $stageDir + '] len=' + $stageDir.Length + ' outDir=[' + $OutDir + ']') 'err'
+        Write-Wv2Log ('前 3 个 target：' + (($profile.files | Select-Object -First 3 | ForEach-Object { $_.target }) -join ' | ')) 'err'
         throw '载荷校验未通过'
     }
     Write-Wv2Log '载荷校验通过（数量/路径/大小一致）' 'ok'
@@ -258,6 +260,7 @@ try {
     if ($_.ScriptStackTrace) { Write-Wv2Log ('位置：' + $_.ScriptStackTrace) 'err' }
     exit 2
 }
+
 
 
 
