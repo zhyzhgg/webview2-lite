@@ -1,0 +1,39 @@
+name: ci
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: 测试 + 安装包语法编译
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 跑测试（A 静态 / B 构造级 / C 真实比对）
+        shell: pwsh
+        run: |
+          ./tests/run-tests.ps1
+          if ($LASTEXITCODE -ne 0) { throw "测试未通过（$LASTEXITCODE）" }
+
+      - name: 安装 Inno Setup
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
+
+      - name: 用假载荷编译安装包（验证 .iss 的 Pascal 代码）
+        shell: pwsh
+        run: |
+          $ver = '0.0.0.1'
+          $payload = ./tests/make-fixture.ps1 -Version $ver -OutDir "$env:RUNNER_TEMP\wv2fx"
+          $iscc = (Get-ChildItem 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe','C:\Program Files\Inno Setup 6\ISCC.exe' -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          if (-not $iscc) { throw '找不到 ISCC.exe' }
+          $out = "$env:RUNNER_TEMP\wv2out"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          & $iscc "/DMyVersion=$ver" "/DPayloadDir=$payload" "/DRepoRoot=$env:GITHUB_WORKSPACE" "/DOutDir=$out" 'build/installer/webview2-lite.iss'
+          if ($LASTEXITCODE -ne 0) { throw "ISCC 失败（$LASTEXITCODE）" }
+          $exe = Get-ChildItem $out -Filter "WebView2Lite-Setup-$ver-x64.exe"
+          if (-not $exe) { throw '没有产出安装包' }
+          Write-Host ("假载荷安装包：{0}（{1} KB）" -f $exe.Name, [int]($exe.Length / 1KB))

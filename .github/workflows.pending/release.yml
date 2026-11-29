@@ -1,0 +1,139 @@
+name: release
+
+on:
+  # 只手动触发：日常更新走 Edge 便携面板（它在更新 Edge 时顺手部署 WebView2），
+  # 这里只在需要"给别的机器一个离线安装包"时才跑一次。
+  # 想恢复每日自动跟版，取消下面两行注释即可。
+  # schedule:
+  #   - cron: '0 1 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: '即使已存在同版本 Release 也重建'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: 解析版本 → 构建 → 发布
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 解析最新 Edge Stable（bibica 目录，多镜像回退）
+        id: ver
+        shell: pwsh
+        run: |
+          $urls = @(
+            'https://raw.githubusercontent.com/bibicadotnet/edge-portable-chrome-next-mini/refs/heads/main/latest-versions.json',
+            'https://cdn.jsdelivr.net/gh/bibicadotnet/edge-portable-chrome-next-mini@main/latest-versions.json',
+            'https://ghproxy.net/https://raw.githubusercontent.com/bibicadotnet/edge-portable-chrome-next-mini/main/latest-versions.json',
+            'https://gh-proxy.com/https://raw.githubusercontent.com/bibicadotnet/edge-portable-chrome-next-mini/main/latest-versions.json',
+            'https://raw.gitmirror.com/bibicadotnet/edge-portable-chrome-next-mini/main/latest-versions.json'
+          )
+          $j = $null
+          foreach ($u in $urls) {
+            try { $j = Invoke-RestMethod -Uri $u -TimeoutSec 30; if ($j.channels.stable.version) { break } } catch { Write-Host "镜像失败：$u" }
+          }
+          if (-not $j) { throw '无法解析版本目录' }
+          $v = $j.channels.stable.version
+          $dl = $j.channels.stable.download_url
+          if ($v -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw "版本号异常：$v" }
+          Write-Host "最新 Edge Stable：$v"
+          "version=$v" | Out-File $env:GITHUB_OUTPUT -Append
+          "zip=$dl"     | Out-File $env:GITHUB_OUTPUT -Append
+
+      - name: 判断 Release 是否已存在
+        id: exists
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          $tag = "v${{ steps.ver.outputs.version }}"
+          $skip = 'false'
+          if ($env:FORCE -ne 'true') {
+            gh release view $tag --json tagName 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { $skip = 'true' }
+          }
+          Write-Host "tag=$tag skip=$skip"
+          "skip=$skip" | Out-File $env:GITHUB_OUTPUT -Append
+          "tag=$tag"   | Out-File $env:GITHUB_OUTPUT -Append
+
+      - name: 下载 Edge 载荷（约 460 MB）
+        id: download
+        if: steps.exists.outputs.skip == 'false'
+        shell: pwsh
+        run: |
+          $dl = "${{ steps.ver.outputs.zip }}"
+          $dst = "$env:RUNNER_TEMP\edge-payload.zip"
+          $cands = @(
+            $dl,
+            ('https://gh-proxy.org/' + $dl),
+            ('https://ghfast.top/' + $dl),
+            ('https://gh-proxy.com/' + $dl),
+            ('https://ghproxy.net/' + $dl)
+          )
+          foreach ($u in $cands) {
+            try {
+              Write-Host "下载：$u"
+              Invoke-WebRequest -Uri $u -OutFile $dst -TimeoutSec 1800 -UseBasicParsing
+              if ((Get-Item $dst).Length -gt 100MB) { break }
+            } catch { Write-Host "失败：$($_.Exception.Message)" }
+          }
+          if (-not (Test-Path $dst) -or (Get-Item $dst).Length -lt 100MB) { throw '载荷下载失败' }
+          Write-Host ("载荷：{0:N1} MB" -f ((Get-Item $dst).Length / 1MB))
+          "zip=$dst" | Out-File $env:GITHUB_OUTPUT -Append
+
+      - name: 安装 Inno Setup
+        if: steps.exists.outputs.skip == 'false'
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
+
+      - name: 构建载荷 + 编译安装包
+        if: steps.exists.outputs.skip == 'false'
+        shell: pwsh
+        run: |
+          $iscc = (Get-ChildItem 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe','C:\Program Files\Inno Setup 6\ISCC.exe' -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          if (-not $iscc) { throw '找不到 ISCC.exe' }
+          $env:WV2_ISCC = $iscc
+          ./build/build.ps1 -Action Build -SourcePath "${{ steps.download.outputs.zip }}" -WithHash -RepoSlug "${{ github.repository }}"
+          if ($LASTEXITCODE -ne 0) { throw "构建失败（$LASTEXITCODE）" }
+          Get-ChildItem artifacts\installer -Filter '*.exe' | ForEach-Object {
+            Write-Host ("产物：{0}（{1:N1} MB）" -f $_.Name, ($_.Length / 1MB))
+          }
+
+      - name: 发布 Release
+        if: steps.exists.outputs.skip == 'false'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $tag = "v$v"
+          $exe = Get-ChildItem 'artifacts\installer' -Filter "WebView2Lite-Setup-$v-x64.exe" | Select-Object -First 1
+          if (-not $exe) { throw '没有安装包产物' }
+
+          $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          $tmpl = 'WebView2 精简运行时 __VER__（x64）：从一个 Edge 官方载荷里取出 29 个文件构建，与官方二进制逐字节一致。' + "`n`n" +
+                  '安装：下载 WebView2Lite-Setup-__VER__-x64.exe 双击，向导里选择优化项。' + "`n" +
+                  '静默：/VERYSILENT /RESULT=<path>（参数见仓库 docs/集成契约.md）。' + "`n`n" +
+                  '非微软发行版，仅供自用。'
+          $tmpl.Replace('__VER__', $v) | Set-Content -LiteralPath $notesFile -Encoding UTF8
+
+          $files = @()
+          $files += $exe.FullName
+          $files += (Resolve-Path 'artifacts\latest.json').Path
+          $files += (Resolve-Path 'artifacts\SHA256SUMS.txt').Path
+          $files | ForEach-Object { Write-Host "上传：$_" }
+
+          gh release create $tag @files --title "WebView2 Lite $v" --notes-file $notesFile
+          if ($LASTEXITCODE -ne 0) { throw '发布失败' }
+
