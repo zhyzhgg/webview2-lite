@@ -532,6 +532,7 @@ Test-Case 'B12 重建联动不再"先删目录"：打开着的文件不被打断
         Assert-Equal 'ok' $res.status '对外 status 应为 ok'
         Assert-Equal 'link-skipped-inuse' $res.mode '内部应标记为"占用跳过"'
         Assert-Equal 29 @(Get-ChildItem $target -Recurse -File).Count '文件数应保持 29'
+        Assert-Equal 0 @($res.linked).Count '占用跳过时不应声称"链接了 N 个"'
 
         [void]$fs.Seek(0, 'Begin')
         $buf = New-Object byte[] 4

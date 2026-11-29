@@ -114,11 +114,8 @@ function Write-ResultAndExit {
             errors  = (($ResultObject.errors | Where-Object { $_ }) -join ' | ')
         }
     }
-    if ($Result) {
-        $ResultObject.logPath = $script:Wv2LogFile
-        $ResultObject.finishedAt = (Get-Date).ToString('o')
-        Write-Wv2Json -Path $Result -Object $ResultObject
-    }
+    # 收尾（logPath/finishedAt/写 JSON）统一走 Complete-Wv2Result，别在两处维护同一套
+    [void](Complete-Wv2Result -Result $ResultObject -ResultPath $Result -ExitCode $Code)
     exit $Code
 }
 
@@ -294,36 +291,39 @@ try {
 
             $obj.status = 'ok'
             Write-Wv2Log ("安装完成：{0}" -f $Version) 'ok'
-            if (-not $WhatIf) {
-                # 可选：装完顺带改成硬链接（-Link auto 会自动找同版本便携 Edge；也可直接给路径）
+
             $usedEdgeRoot = ''
-            $linkInfo = $null
-            if ($Link -and $Link -ne 'off') {
-                $edgeRoot = if ($Link -eq 'auto') { Resolve-Wv2EdgeRootAuto -Version $Version } else { $Link }
-                if (-not $edgeRoot) {
-                    Write-Wv2Log '没找到同版本便携 Edge，保持完整副本（不影响使用）' 'warn'
-                } else {
-                    try {
-                        $lr = Install-Wv2LinkedRuntime -EdgeRoot $edgeRoot -Version $Version -InstallRoot $InstallRoot `
-                                -FallbackDir $obj.installedPath -SkipRegistry:$SkipRegistry -WhatIf:$WhatIf
-                        $usedEdgeRoot = $edgeRoot
-                        $linkInfo = [pscustomobject]@{
-                            edgeRoot = $edgeRoot
-                            status   = $lr.status
-                            linked   = @($lr.linked).Count
-                            copied   = @($lr.copied).Count
+            if (-not $WhatIf) {
+                # 可选：装完顺带改成硬链接（-Link auto 自动找同版本便携 Edge；也可直接给路径）
+                if ($Link -and $Link -ne 'off') {
+                    $edgeRoot = if ($Link -eq 'auto') { Resolve-Wv2EdgeRootAuto -Version $Version } else { $Link }
+                    if (-not $edgeRoot) {
+                        Write-Wv2Log '没找到同版本便携 Edge，保持完整副本（不影响使用）' 'warn'
+                    } else {
+                        try {
+                            $lr = Install-Wv2LinkedRuntime -EdgeRoot $edgeRoot -Version $Version -InstallRoot $InstallRoot `
+                                    -FallbackDir $obj.installedPath -SkipRegistry:$SkipRegistry -WhatIf:$WhatIf
+                            $usedEdgeRoot = $edgeRoot
+                            $obj | Add-Member -NotePropertyName link -NotePropertyValue ([pscustomobject]@{
+                                edgeRoot = $edgeRoot
+                                status   = $lr.status
+                                linked   = @($lr.linked).Count
+                                copied   = @($lr.copied).Count
+                            }) -Force
+                            switch ($lr.status) {
+                                'ok'            { Write-Wv2Log ("已改为硬链接：链接 {0} 个、实拷 {1} 个（省约 515 MiB）" -f @($lr.linked).Count, @($lr.copied).Count) 'ok' }
+                                'up-to-date'    { Write-Wv2Log '本来就是联动目录，未做改动' }
+                                'skipped-inuse' { Write-Wv2Log '目标目录正被占用，本次保持完整副本（运行时正常，只是没去重）' 'warn' }
+                                'planned'       { Write-Wv2Log '（演练模式：只列计划）' 'warn' }
+                                default         { Write-Wv2Log ("联动未完成：{0}" -f $lr.status) 'warn' }
+                            }
+                        } catch {
+                            Write-Wv2Log ('联动失败，保持完整副本：' + $_.Exception.Message) 'warn'
                         }
-                        $obj | Add-Member -NotePropertyName link -NotePropertyValue $linkInfo -Force
-                        if ($lr.status -eq 'ok') {
-                            Write-Wv2Log ("已改为硬链接：链接 {0} 个、实拷 {1} 个（省约 515 MiB）" -f $linkInfo.linked, $linkInfo.copied) 'ok'
-                        }
-                    } catch {
-                        Write-Wv2Log ('联动失败，保持完整副本：' + $_.Exception.Message) 'warn'
                     }
                 }
-            }
 
-            Write-Wv2LastOptions -Mode $Optimize -Harden:([bool]$Harden) -EdgeCore $EdgeCore -BlockEdge:([bool]$BlockEdge) -Version $Version -EdgeRoot $usedEdgeRoot
+                Write-Wv2LastOptions -Mode $Optimize -Harden:([bool]$Harden) -EdgeCore $EdgeCore -BlockEdge:([bool]$BlockEdge) -Version $Version -EdgeRoot $usedEdgeRoot
             }
             Write-SimpleOut -Path $SimpleOut -Pairs @{
                 status  = 'ok'
@@ -634,14 +634,8 @@ try {
     if ($Result) {
         $obj.logPath = $script:Wv2LogFile
         $obj.finishedAt = (Get-Date).ToString('o')
-        try { Write-Wv2Json -Path $Result -Object $obj } catch { }
+        try { Write-Wv2Json -Path $Result -Object $obj }
+        catch { try { Write-Wv2Log ("结果 JSON 写不出去：{0}" -f $_.Exception.Message) 'warn' } catch { } }
     }
     exit 2
 }
-
-
-
-
-
-
-

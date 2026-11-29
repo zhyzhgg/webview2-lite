@@ -1,4 +1,4 @@
-﻿; ============================================================================
+; ============================================================================
 ;  webview2-lite · 安装器脚本（Inno Setup 6）
 ;  由 build.ps1 调用：
 ;    ISCC.exe /DMyVersion=158.0.4370.45 /DPayloadDir=... /DRepoRoot=... /DOutDir=...
@@ -166,16 +166,14 @@ begin
 end;
 
 { 探测/结果侧信道统一用 INI：Inno 自带 GetIniString，无需自己解析行 }
-{ 同版本且已经是联动目录（有 .linked 标记）时，不必再铺 520 MiB 文件，
-  也就不会把硬链接冲掉、不需要重建 —— 重装时应用完全不受影响 }
+{ 已经装好（关键文件齐）就不再用载荷覆盖：覆盖会把硬链接冲成副本，
+  还会逼出一次"删目录重建"，正在用运行时的程序会被打断。
+  注意这里不认 .linked 标记：文件缺了就要重铺，这样损坏的安装能自愈 }
 function NeedPayload: Boolean;
 var
   Base: String;
 begin
   Base := ExpandConstant('{app}\Application\{#MyVersion}');
-  { 已经装好（有联动标记，或关键文件都在）就不要再用载荷覆盖：
-    覆盖会把硬链接冲成副本，还会逼出一次"删目录重建"，正在用运行时的程序会被打断 }
-  if FileExists(Base + '\.linked') then begin Result := False; Exit; end;
   Result := not (
     FileExists(Base + '\msedge.dll') and
     FileExists(Base + '\msedgewebview2.exe') and

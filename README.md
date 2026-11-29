@@ -50,10 +50,13 @@ WebView2Lite-Setup-<ver>-x64.exe /VERYSILENT /RESULT=<json>   静默，结果写
 
 ```powershell
 .\tools\wv2lite.ps1 -Action Link -Version <新版本号> `
-  -EdgeRoot "<便携包根>" `            # 例如 C:\App\Edge_Portable
-  -PayloadZip "<这次的 Edge zip>" `   # 手边有 zip 就给，会自动抽出必须实拷的 2 个文件
+  -EdgeRoot "<便携包根>" `
+  -PayloadZip "<这次的 Edge zip>" `
   -Close -ForceClose
 ```
+
+- `-EdgeRoot`：便携包根，例如 `C:\App\Edge_Portable`
+- `-PayloadZip`：手边有 Edge zip 就给，会自动抽出必须实拷的那 2 个文件
 
 它做四件事：建 27 条硬链接 → 从 zip 抽出 2 个实拷文件 → 把 `Clients pv` 翻到新版本 → 清掉旧版本目录。
 

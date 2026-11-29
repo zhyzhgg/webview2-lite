@@ -73,8 +73,6 @@ function Write-Wv2Log {
     }
 }
 
-function Get-Wv2LogText { ($script:Wv2LogLines -join [Environment]::NewLine) }
-
 # ---------- JSON ----------
 function Write-Wv2Json {
     param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)]$Object)
@@ -125,7 +123,6 @@ function Complete-Wv2Result {
     $Result.finishedAt = (Get-Date).ToString('o')
     $Result.logPath = $script:Wv2LogFile
     if ($ResultPath) { Write-Wv2Json -Path $ResultPath -Object $Result }
-    $script:Wv2ExitCode = $ExitCode
     return $ExitCode
 }
 

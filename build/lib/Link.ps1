@@ -82,9 +82,13 @@ function Resolve-Wv2EdgeRootAuto {
                         $env:SystemDrive + '\Program Files\Edge_Portable', (Join-Path $env:USERPROFILE 'Apps'))) {
         if ($base) { $cands.Add($base) }
     }
+    # 只在固定磁盘的顶层目录里找，且只挑名字像 Edge 容器的目录：
+    # 全盘递归扫描既慢又可能卡在断开的网络盘上。
     foreach ($drive in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
-        foreach ($d in (Get-ChildItem -LiteralPath ($drive.Name + ':\') -Directory -ErrorAction SilentlyContinue |
-                        Select-Object -First 40)) { $cands.Add($d.FullName) }
+        if ($drive.Root -notmatch '^[A-Za-z]:\\$') { continue }
+        try { if ((New-Object IO.DriveInfo($drive.Root)).DriveType -ne 'Fixed') { continue } } catch { continue }
+        foreach ($d in (Get-ChildItem -LiteralPath $drive.Root -Directory -ErrorAction SilentlyContinue |
+                        Where-Object { $_.Name -match 'Edge|App|Apps|Portable|Tools' })) { $cands.Add($d.FullName) }
     }
 
     foreach ($c in $cands) {
@@ -319,11 +323,30 @@ function Install-Wv2LinkedRuntime {
                     # 宁可保留完整副本、放弃这次去重。
                     Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
                     Write-Wv2Log ("目标目录正被占用，无法原地替换：保留现状（完整副本），本次不去重。原因：{0}" -f $_.Exception.Message) 'warn'
+                    # 什么都没换成：别再声称"链接了 27 个"，否则结果 JSON 会骗调用方
+                    $result.linked = @()
+                    $result.copied = @()
                     $result.status = 'skipped-inuse'
                     return $result
                 }
             }
-            [System.IO.Directory]::Move($staging, $target)
+            try { [System.IO.Directory]::Move($staging, $target) }
+            catch {
+                # 关键不变量：这一步失败时 $target 可能已被挪到 $oldDir，必须挪回来
+                $movedBack = $false
+                if ($oldDir -and (Test-Path -LiteralPath $oldDir)) {
+                    try { [System.IO.Directory]::Move($oldDir, $target); $movedBack = $true } catch { }
+                }
+                Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+                $result.linked = @()
+                $result.copied = @()
+                if (-not $movedBack) {
+                    throw ("替换版本目录失败，且回滚也失败：请把 {0} 改回 {1} 后重试（原因：{2}）" -f $oldDir, $target, $_.Exception.Message)
+                }
+                $result.status = 'skipped-inuse'
+                Write-Wv2Log ("替换版本目录失败，已回滚为原状：{0}" -f $_.Exception.Message) 'warn'
+                return $result
+            }
             if ($oldDir) {
                 try { [System.IO.Directory]::Delete($oldDir, $true) }
                 catch { Write-Wv2Log ("旧目录暂时删不掉，下次再清：{0}" -f $oldDir) 'warn' }
