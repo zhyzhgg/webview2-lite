@@ -26,6 +26,8 @@ $kv = [ordered]@{
     lastblockedge = -1
 }
 
+$script:startedAt = Get-Date
+
 try {
     $appRoot = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft\EdgeWebView\Application'
 
@@ -137,12 +139,14 @@ try {
     }
 } catch { }
 
+$kv.elapsedMs = [int]((Get-Date) - $script:startedAt).TotalMilliseconds
+
 $lines = New-Object System.Collections.Generic.List[string]
 $lines.Add('[probe]')
 foreach ($k in $kv.Keys) { $lines.Add("$k=$($kv[$k])") }
 $dir = Split-Path -Parent $Out
 if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-[IO.File]::WriteAllText($Out, (($lines -join "`r`n") + "`r`n"), (New-Object System.Text.ASCIIEncoding))
+[IO.File]::WriteAllText($Out, (($lines -join "`r`n") + "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
 
 
 

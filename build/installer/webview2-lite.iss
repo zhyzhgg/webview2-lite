@@ -175,6 +175,16 @@ function ResultVal(const Key, Def: String): String;
 begin
   Result := GetIniString('result', Key, Def, ExpandConstant('{tmp}\wv2install.ini'));
 end;
+{ 向导阶段的耗时记录：%ProgramData%\webview2-lite\logs\wizard-timing.log }
+procedure TimingLog(const Msg: String);
+var
+  Path: String;
+begin
+  Path := ExpandFileName(ExpandConstant('{commonappdata}')) + '\webview2-lite\logs\wizard-timing.log';
+  ForceDirectories(ExtractFileDir(Path));
+  SaveStringToFile(Path, GetDateTimeString('hh:nn:ss', ':', '') + '  ' + Msg + #13#10, True);
+end;
+
 { ---------------- 向导页阶段探测 ---------------- }
 { 后台启动探测：不在界面线程里等 PowerShell 跑完 }
 procedure StartProbe;
@@ -184,11 +194,14 @@ var
 begin
   if ProbeStarted then Exit;
   ProbeStarted := True;
+  TimingLog('probe: 开始抽取脚本');
   try
     ExtractTemporaryFile('wv2probe.ps1');
   except
+    TimingLog('probe: 抽取失败');
     Exit;
   end;
+  TimingLog('probe: 抽取完成，启动 powershell');
   TmpPs := ExpandConstant('{tmp}\wv2probe.ps1');
   TmpOut := ExpandConstant('{tmp}\wv2probe.ini');
   DeleteFile(TmpOut);
@@ -422,9 +435,15 @@ begin
     Sleep(100);
   end;
   if ProbeFileReady then
-    LoadProbeResult
+  begin
+    LoadProbeResult;
+    TimingLog('probe: 已有结果（等待 ' + IntToStr(I) + ' x100ms），脚本自报耗时 ' + ProbeVal('elapsedMs', '?') + ' ms');
+  end
   else
+  begin
     ProbeDone := True;   { 探测失败也要能装：走默认值 }
+    TimingLog('probe: 等不到结果（超过 3 秒），按默认值继续');
+  end;
 end;
 
 { 探测完成后填页面文案与勾选状态：窗口先用中性文案显示，避免启动时干等探测 }
