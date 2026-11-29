@@ -1,4 +1,4 @@
-; ============================================================================
+﻿; ============================================================================
 ;  webview2-lite · 安装器脚本（Inno Setup 6）
 ;  由 build.ps1 调用：
 ;    ISCC.exe /DMyVersion=158.0.4370.45 /DPayloadDir=... /DRepoRoot=... /DOutDir=...
@@ -14,6 +14,9 @@
 #endif
 #ifndef RepoRoot
   #error 需要 /DRepoRoot=<仓库根>
+#endif
+#ifndef PayloadMB
+  #define PayloadMB "520.6"
 #endif
 #ifndef OutDir
   #define OutDir "..\..\artifacts\installer"
@@ -225,8 +228,10 @@ end;
 { ---------------- 优化选项页 ---------------- }
 procedure CreateOptPage;
 var
-  Y: Integer;
+  Y, LH, HH: Integer;
 begin
+  LH := ScaleY(19);   { 一行控件高 }
+  HH := ScaleY(17);   { 一行提示文字高 }
   OptPage := CreateCustomPage(wpSelectDir, '优化选项', '按需勾选；改动都会写入撤销记录，日后可还原');
 
   Y := 0;
@@ -234,130 +239,133 @@ begin
   with LblSummary do
   begin
     Parent := OptPage.Surface;
-    Left := 0; Top := Y; Width := OptPage.SurfaceWidth; AutoSize := False; Height := 32;
-    Caption := '将安装 WebView2 ' + MyVer + '（29 个文件 / 520.6 MiB）；当前已装：' +
+    Left := 0; Top := Y; Width := OptPage.SurfaceWidth; AutoSize := False; Height := ScaleY(36);
+    Caption := '将安装 WebView2 ' + MyVer + '（29 个文件 / {#PayloadMB} MiB）；当前已装：' +
                Pick(DetInstalled = '', '无', DetInstalled) +
                Pick(DetEdge = 1, '；检测到原版 Edge，默认改为"只禁用"并保留 EdgeCore', '');
     WordWrap := True;
   end;
-  Y := Y + 36;
+  Y := Y + ScaleY(40);
 
   LblRunning := TNewStaticText.Create(OptPage);
   with LblRunning do
   begin
     Parent := OptPage.Surface;
-    Left := 0; Top := Y; Width := OptPage.SurfaceWidth; AutoSize := False; Height := 30;
+    Left := 0; Top := Y; Width := OptPage.SurfaceWidth; AutoSize := False; Height := ScaleY(34);
     if DetRunning > 0 then
       Caption := '正在使用 WebView2 的程序：' + DetHosts + '（' + IntToStr(DetRunning) + ' 个进程）'
     else
       Caption := '未检测到正在使用 WebView2 的程序';
     WordWrap := True;
   end;
-  Y := Y + 30;
+  Y := Y + ScaleY(38);
 
   ChkClose := TNewCheckBox.Create(OptPage);
   with ChkClose do
   begin
     Parent := OptPage.Surface;
-    Left := 0; Top := Y; Width := OptPage.SurfaceWidth; Height := 18;
+    Left := 0; Top := Y; Width := OptPage.SurfaceWidth; Height := LH;
     Caption := '安装前自动关闭这些程序（窗口会消失）';
     Checked := DetRunning > 0;
     Visible := DetRunning > 0;
   end;
-  if DetRunning > 0 then Y := Y + 22;
+  if DetRunning > 0 then Y := Y + ScaleY(24);
 
   LblSvcHint := TNewStaticText.Create(OptPage);
   with LblSvcHint do
   begin
     Parent := OptPage.Surface;
-    Left := 0; Top := Y; Width := OptPage.SurfaceWidth; Height := 18;
+    Left := 0; Top := Y; Width := OptPage.SurfaceWidth; Height := LH;
     Caption := 'Edge 更新服务和计划任务';
     Font.Style := [fsBold];
   end;
-  Y := Y + 20;
+  Y := Y + ScaleY(24);
 
   RdoDelete := TNewRadioButton.Create(OptPage);
   with RdoDelete do
   begin
     Parent := OptPage.Surface;
-    Left := 12; Top := Y; Width := 130; Height := 18; Caption := '删除（推荐）';
+    Left := ScaleX(14); Top := Y; Width := ScaleX(120); Height := LH; Caption := '删除（推荐）';
   end;
   RdoDisable := TNewRadioButton.Create(OptPage);
   with RdoDisable do
   begin
     Parent := OptPage.Surface;
-    Left := 148; Top := Y; Width := 100; Height := 18; Caption := '只禁用';
+    Left := ScaleX(150); Top := Y; Width := ScaleX(96); Height := LH; Caption := '只禁用';
   end;
   RdoKeep := TNewRadioButton.Create(OptPage);
   with RdoKeep do
   begin
     Parent := OptPage.Surface;
-    Left := 252; Top := Y; Width := 80; Height := 18; Caption := '不动';
+    Left := ScaleX(262); Top := Y; Width := ScaleX(80); Height := LH; Caption := '不动';
   end;
-  Y := Y + 20;
+  Y := Y + ScaleY(24);
 
   with TNewStaticText.Create(OptPage) do
   begin
     Parent := OptPage.Surface;
-    Left := 12; Top := Y; Width := OptPage.SurfaceWidth - 12; Height := 16;
+    Left := ScaleX(14); Top := Y; Width := OptPage.SurfaceWidth - ScaleX(14); Height := HH;
     Caption := '删除更新服务、计划任务和 EdgeUpdate 目录';
     Font.Color := clGray;
   end;
-  Y := Y + 20;
+  Y := Y + ScaleY(24);
 
   ChkEdgeCore := TNewCheckBox.Create(OptPage);
   with ChkEdgeCore do
   begin
     Parent := OptPage.Surface;
-    Left := 0; Top := Y; Width := OptPage.SurfaceWidth; Height := 18;
+    Left := 0; Top := Y; Width := OptPage.SurfaceWidth; Height := LH;
     Caption := '删除 EdgeCore 文件夹';
     Checked := (EffectiveEdgeCore = 'auto') and (DetEdgeCore = 1);
     Enabled := (DetEdgeCore = 1) and (DetEdge = 0);
   end;
-  Y := Y + 17;
+  Y := Y + ScaleY(22);
+
   LblEdgeCoreHint := TNewStaticText.Create(OptPage);
   with LblEdgeCoreHint do
   begin
     Parent := OptPage.Surface;
-    Left := 12; Top := Y; Width := OptPage.SurfaceWidth - 12; Height := 16;
+    Left := ScaleX(14); Top := Y; Width := OptPage.SurfaceWidth - ScaleX(14); Height := HH;
     if DetEdge = 1 then Caption := '检测到原版 Edge（' + DetEdgeVer + '），EdgeCore 保留不动'
     else if DetEdgeCore = 1 then Caption := '删除系统 Edge 遗留的 EdgeCore 目录'
     else Caption := '这台电脑上没有 EdgeCore 文件夹，不用删';
     Font.Color := clGray;
   end;
-  Y := Y + 20;
+  Y := Y + ScaleY(24);
 
   ChkBlockEdge := TNewCheckBox.Create(OptPage);
   with ChkBlockEdge do
   begin
     Parent := OptPage.Surface;
-    Left := 0; Top := Y; Width := OptPage.SurfaceWidth; Height := 18;
+    Left := 0; Top := Y; Width := OptPage.SurfaceWidth; Height := LH;
     Caption := '阻止 Edge 被重新安装（推荐）';
-    if ParamBool('BLOCKEDGE', DetLastBlockEdge <> 0) then Checked := True else Checked := False;
+    Checked := ParamBool('BLOCKEDGE', DetLastBlockEdge <> 0);
   end;
-  Y := Y + 17;
+  Y := Y + ScaleY(22);
+
   with TNewStaticText.Create(OptPage) do
   begin
     Parent := OptPage.Surface;
-    Left := 12; Top := Y; Width := OptPage.SurfaceWidth - 12; Height := 16;
+    Left := ScaleX(14); Top := Y; Width := OptPage.SurfaceWidth - ScaleX(14); Height := HH;
     Caption := '防止系统更新把 Microsoft Edge 装回来';
     Font.Color := clGray;
   end;
-  Y := Y + 20;
+  Y := Y + ScaleY(24);
 
   ChkHarden := TNewCheckBox.Create(OptPage);
   with ChkHarden do
   begin
     Parent := OptPage.Surface;
-    Left := 0; Top := Y; Width := OptPage.SurfaceWidth; Height := 18;
+    Left := 0; Top := Y; Width := OptPage.SurfaceWidth; Height := LH;
     Caption := '目录 ACL 硬化（强力封堵，推荐）';
     Checked := ParamBool('HARDEN', EffectiveHarden);
   end;
-  Y := Y + 17;
+  Y := Y + ScaleY(22);
+
   with TNewStaticText.Create(OptPage) do
   begin
     Parent := OptPage.Surface;
-    Left := 12; Top := Y; Width := OptPage.SurfaceWidth - 12; Height := 30;
+    Left := ScaleX(14); Top := Y; Width := OptPage.SurfaceWidth - ScaleX(14); Height := ScaleY(34);
     Caption := '清空 EdgeUpdate 目录并禁止 Everyone 写入/执行，阻止更新器重新落地';
     Font.Color := clGray;
     WordWrap := True;

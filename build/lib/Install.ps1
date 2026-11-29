@@ -204,7 +204,7 @@ function Uninstall-Wv2Runtime {
     $reg = Get-Wv2RegisteredVersion
     if ($reg) { $result.previousVersion = $reg.version }
 
-    $dirs = Get-Wv2InstalledVersions -InstallRoot $InstallRoot
+    $dirs = @(Get-Wv2InstalledVersions -InstallRoot $InstallRoot)
     if ($dirs.Count -eq 0 -and -not $reg) {
         Write-Wv2Log '没有发现已安装的 WebView2 运行时' 'warn'
         $result.status = 'up-to-date'
@@ -227,7 +227,7 @@ function Uninstall-Wv2Runtime {
 function Get-Wv2Status {
     $state = Get-Wv2OptimizeState
     $reg = Get-Wv2RegisteredVersion
-    $dirs = Get-Wv2InstalledVersions
+    $dirs = @(Get-Wv2InstalledVersions)
     $sum = Get-Wv2RunningSummary
     return [pscustomobject]@{
         registered   = $reg

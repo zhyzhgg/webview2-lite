@@ -262,6 +262,18 @@ Test-Case 'A8 运行中汇总：宿主 PID 必须解析出来（优雅关闭靠�
     }
 }
 
+Test-Case 'B6 没有 WebView2 进程时，运行汇总不能因 $null.Count 抛异常' {
+    $emptyRoot = Join-Path $env:TEMP ('wv2-empty-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
+    New-Item -ItemType Directory -Force -Path $emptyRoot | Out-Null
+    try {
+        $sum = Get-Wv2RunningSummary -InstallRoot $emptyRoot
+        Assert-Equal 0 $sum.total '空目录应报告 0 个进程'
+        Assert-Equal 0 @($sum.items).Count '空目录不应有宿主分组'
+    } finally {
+        Remove-Item -LiteralPath $emptyRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Test-Case 'B5 联动模式：27 个硬链接 + 2 个实拷，Edge 目录被移走仍可用' {
     $linkRoot = Join-Path $env:TEMP ('wv2link-test-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
     try {

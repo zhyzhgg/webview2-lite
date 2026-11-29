@@ -61,7 +61,8 @@ function Get-Wv2RunningProcesses {
 
 function Get-Wv2RunningSummary {
     param([string]$InstallRoot)
-    $procs = Get-Wv2RunningProcesses -InstallRoot $InstallRoot
+    # 注意：函数 return @() 会变成"无输出"，赋值得到 $null；$null.Count 在 StrictMode 2.0 下会抛异常
+    $procs = @(Get-Wv2RunningProcesses -InstallRoot $InstallRoot)
     $groups = $procs | Group-Object { if ($_.host) { $_.host } else { '(未知宿主)' } } |
               Sort-Object Count -Descending
     $items = foreach ($g in $groups) {

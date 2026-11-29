@@ -138,11 +138,19 @@ function Invoke-Build {
     New-Item -ItemType Directory -Force -Path $outInstaller | Out-Null
 
     Write-Wv2Log ("编译安装包（ISCC：{0}）" -f $iscc) 'step'
+    # 安装包向导里显示的载荷体积，从构建报告取（避免写死 520.6）
+    $payloadMB = '520.6'
+    $repPath = Join-Path $StageRoot 'build-report.json'
+    if (Test-Path -LiteralPath $repPath) {
+        $rep = Read-Wv2Json -Path $repPath
+        $payloadMB = ([double]$rep.totalBytes / 1MB).ToString('0.0', [Globalization.CultureInfo]::InvariantCulture)
+    }
     $args = @(
         "/DMyVersion=$Ver"
         "/DPayloadDir=$StageDir"
         "/DRepoRoot=$repoRoot"
         "/DOutDir=$outInstaller"
+        "/DPayloadMB=$payloadMB"
         $iss
     )
     $log = Join-Path $outInstaller 'iscc.log'
@@ -244,6 +252,7 @@ try {
     if ($_.ScriptStackTrace) { Write-Wv2Log ('位置：' + $_.ScriptStackTrace) 'err' }
     exit 2
 }
+
 
 
 
