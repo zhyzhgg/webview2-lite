@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "profile": "lite",
-  "note": "WebView2 精简运行时保留清单（= pc528 WebView2 Lite 实测载荷，参考版本 158.0.4370.33）。<ver>.manifest 按目标版本命名；linkMode=copy 的两个文件被便携 Edge 瘦身删掉，联动模式必须实拷；size/sha256 是参考版本的基准值，新版只校验存在性与资源名集合，不硬比大小。",
+  "note": "WebView2 精简运行时保留清单（= 实测第三方精简版的 29 文件载荷，参考版本 158.0.4370.33）。<ver>.manifest 按目标版本命名；linkMode=copy 的两个文件会被 Edge 侧瘦身删掉，联动模式必须实拷；size/sha256 是参考版本的基准值，其它版本只校验存在性与清单集合，不硬比大小。",
   "fileCount": 29,
   "totalBytes": 545849792,
   "files": [

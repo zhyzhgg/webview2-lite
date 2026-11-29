@@ -86,14 +86,14 @@ Test-Case 'A3 进程宿主链解析（合成父链，不起进程）' {
     $cache = @{
         10 = [pscustomobject]@{ ProcessId = 10; ParentProcessId = 20; Name = 'msedgewebview2.exe' }
         20 = [pscustomobject]@{ ProcessId = 20; ParentProcessId = 30; Name = 'msedgewebview2.exe' }
-        30 = [pscustomobject]@{ ProcessId = 30; ParentProcessId = 40; Name = 'GameViewer.exe' }
+        30 = [pscustomobject]@{ ProcessId = 30; ParentProcessId = 40; Name = 'HostApp.exe' }
         40 = [pscustomobject]@{ ProcessId = 40; ParentProcessId = 0;  Name = 'explorer.exe' }
     }
     $o = Get-Wv2ProcessOwnerChain -ProcessId 10 -Cache $cache
-    Assert-Equal 'GameViewer.exe' $o.Name '应跳过中间的 msedgewebview2 取宿主'
+    Assert-Equal 'HostApp.exe' $o.Name '应跳过中间的 msedgewebview2 取宿主'
     Assert-Equal 30 $o.Pid '宿主 PID'
     $o2 = Get-Wv2ProcessOwnerChain -ProcessId 30 -Cache $cache
-    Assert-Equal 'GameViewer.exe' $o2.Name '传入非 msedgewebview2 的 PID 时原样返回它自己'
+    Assert-Equal 'HostApp.exe' $o2.Name '传入非 msedgewebview2 的 PID 时原样返回它自己'
 }
 
 Test-Case 'A5 安装器脚本：注册"程序和功能"卸载项、兼容原版 /UPDATE 与 /EDGECORE 参数' {
