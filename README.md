@@ -73,11 +73,40 @@ tests/run-tests.ps1          A 静态 / B 构造级 / C 真实比对
 docs/                        复刻证据、集成契约、决策记录
 ```
 
-## 版本来源
+## 自动构建：什么时候构建、版本从哪来
 
-默认取 [bibicadotnet/edge-portable-chrome-next-mini](https://github.com/bibicadotnet/edge-portable-chrome-next-mini) 的 `latest-versions.json`（Edge Stable 便携包）。也可以直接喂官方 Edge 载荷解出来的 `Edge\<ver>\` 目录。
+**触发**：`release.yml` 只有两个入口 —— 定时（`cron: '0 1 * * *'`，即每天北京时间 09:00）和手动 `workflow_dispatch`。
+GitHub 收不到微软的推送，所以不存在"微软一发版就立刻构建"，只能是**轮询**。
 
-`.github/workflows/release.yml` 每天检查一次，有新版本就自动构建并发布 Release（含 `latest.json` 与 `SHA256SUMS.txt`）。
+**版本信息来源**（每天那一次轮询跑的链路）：
+
+```
+微软发布 Edge Stable
+   └─ (第三方) bibicadotnet/edge-portable-chrome-next-mini 每小时 cron 把官方 Edge 打成便携 zip，
+      并把版本号 + 直链写进 latest-versions.json
+        └─ 我们的 cron 读这个 JSON 的 channels.stable.version / download_url（三个镜像回退）
+             └─ 下载 zip → 取 29 个文件 → ISCC 编译 → gh release create v<ver>
+```
+
+要点：
+
+- 判断"有没有新版本"靠 `v<ver>` Release 是否已存在；已存在就 6 秒内跳过，不会重复下载 460 MB。
+- 端到端延迟通常是**几小时到 1 天**：微软发版 → bibica 约 1 小时打包 → 我们最迟 24 小时内跟上。
+- **版本号 = Edge Stable 的版本**，不是微软 WebView2 运行时自己的版本号。两者同属一个 Chromium 版本，但补丁号可能差几个
+  （本机就是 WebView2 `.33` / Edge `.45`）。因为我们是从 Edge 载荷里取文件，取到哪个版本就发哪个版本，不自造版本号。
+- 想彻底摆脱第三方：把 `build.ps1` 的取文件源换成微软官方 Edge 安装包（MSI/离线 exe）解出来的 `Edge\<ver>\` 即可，
+  构建逻辑不用动；换成 WebView2 官方 fixed-version cab 则要重新推导 29 文件清单（目前没做）。
+
+**首次发布需要你做的三件事**：
+
+1. `git remote add origin <你的仓库>` + `git push -u origin main`；
+2. 仓库 Settings → Actions → General → Workflow permissions 选 **Read and write**（否则 `gh release create` 会 403）；
+3. 手动跑一次 Actions → `release` → Run workflow（勾 `force` 可强制重建当前版本），确认能跑通再交给 cron。
+
+## 手动构建 / 换源
+
+也可以完全不管 CI，本地一条命令出包：`build.ps1 -Action Build -SourcePath <edge zip 或已解开的 <ver> 目录>`。
+离线场景直接把 `Edge\<ver>\` 目录喂给 `-SourcePath` 就能构建（不需要网络）。
 
 ## 许可
 
