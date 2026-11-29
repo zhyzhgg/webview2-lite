@@ -133,6 +133,35 @@ function Get-Wv2InstalledVersions {
              Sort-Object { try { [version]$_.Name } catch { [version]'0.0.0.0' } } -Descending)
 }
 
+function Remove-Wv2OldVersions {
+    <#
+      .SYNOPSIS
+        只保留最近 KeepOld 个版本目录（含当前），其余尽力删除。
+      .DESCRIPTION
+        被进程占用的目录删不掉：Windows 会拒绝，这里跳过并提示，等下次安装再清。
+        -AlreadyPlaced（安装器铺文件的路径）也要调用它，否则旧版本会一直留着。
+    #>
+    param([Parameter(Mandatory)][string]$InstallRoot, [int]$KeepOld = 1)
+    $all = @(Get-Wv2InstalledVersions -InstallRoot $InstallRoot)
+    if ($all.Count -le $KeepOld) { return @() }
+    $keep = @($all | Select-Object -First ([Math]::Max(1, $KeepOld)) | ForEach-Object { $_.Name })
+    $removed = New-Object System.Collections.ArrayList
+    foreach ($d in ($all | Where-Object { $keep -notcontains $_.Name })) {
+        if (Test-Wv2VersionInUse -VersionDir $d.FullName) {
+            Write-Wv2Log ("旧版本目录正被占用，暂时保留：$($d.Name)（关闭相关程序后，下次安装会清掉）") 'warn'
+            continue
+        }
+        try {
+            Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction Stop
+            [void]$removed.Add($d.Name)
+            Write-Wv2Log ("已清理旧版本目录：$($d.Name)") 'ok'
+        } catch {
+            Write-Wv2Log ("清理旧版本失败 $($d.Name)：$($_.Exception.Message)") 'warn'
+        }
+    }
+    return @($removed)
+}
+
 function Install-Wv2Runtime {
     param(
         [Parameter(Mandatory)][string]$StageDir,
@@ -183,15 +212,7 @@ function Install-Wv2Runtime {
     Write-Wv2ClientRegistry -Version $Version -Location $InstallRoot
 
     # 旧版本清理（只留最近 KeepOld 个，含本次）
-    $all = Get-Wv2InstalledVersions -InstallRoot $InstallRoot
-    $keep = @($all | Select-Object -First ([Math]::Max(1, $KeepOld)))
-    foreach ($d in ($all | Where-Object { $keep.Name -notcontains $_.Name })) {
-        try {
-            if (Test-Wv2VersionInUse -VersionDir $d.FullName) { Write-Wv2Log ("旧版本目录正被占用，暂时保留：$($d.Name)（关闭相关程序后，下次安装会清掉）") 'warn'; continue }
-            Remove-Item -LiteralPath $d.FullName -Recurse -Force
-            Write-Wv2Log ("已清理旧版本目录：$($d.Name)") 'ok'
-        } catch { Write-Wv2Log ("清理旧版本失败 $($d.Name)：$($_.Exception.Message)") 'warn' }
-    }
+    [void](Remove-Wv2OldVersions -InstallRoot $InstallRoot -KeepOld $KeepOld)
 
     $result.status = 'ok'
     return $result

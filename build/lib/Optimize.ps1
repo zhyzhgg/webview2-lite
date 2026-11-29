@@ -365,18 +365,24 @@ function Invoke-Wv2Optimize {
 
     if ($BlockEdge) {
         foreach ($view in '64', '32') {
-            $keyPath = if ($view -eq '32') { 'WOW6432Node\SOFTWARE\Microsoft\EdgeUpdate' } else { 'SOFTWARE\Microsoft\EdgeUpdate' }
+            # Registry32 视图已自动映射到 WOW6432Node，不能再手写前缀（否则变成 WOW6432Node\WOW6432Node，访问被拒）
+            $keyPath = 'SOFTWARE\Microsoft\EdgeUpdate'
             $prev = $null; $k = Open-Wv2RegKey -View $view -Key $keyPath
             if ($k) { try { $prev = $k.GetValue('DoNotUpdateToEdgeWithChromium', $null) } finally { $k.Close() } }
             [void]$undo.Add([pscustomobject]@{ kind = 'regvalue'; view = $view; key = $keyPath; name = 'DoNotUpdateToEdgeWithChromium'; existed = ($null -ne $prev); value = $prev })
             if ($prev -eq 1) { continue }
             if ($WhatIf) { Write-Wv2Log ("[计划] 写 $keyPath\DoNotUpdateToEdgeWithChromium = 1") ; continue }
-            $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
-                [Microsoft.Win32.RegistryHive]::LocalMachine,
-                $(if ($view -eq '32') { [Microsoft.Win32.RegistryView]::Registry32 } else { [Microsoft.Win32.RegistryView]::Registry64 }))
-            $nk = $base.CreateSubKey($keyPath)
-            try { $nk.SetValue('DoNotUpdateToEdgeWithChromium', 1, [Microsoft.Win32.RegistryValueKind]::DWord) } finally { $nk.Close(); $base.Close() }
-            Write-Wv2Log ("已写 $keyPath\DoNotUpdateToEdgeWithChromium = 1") 'ok'
+            try {
+                $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+                    [Microsoft.Win32.RegistryHive]::LocalMachine,
+                    $(if ($view -eq '32') { [Microsoft.Win32.RegistryView]::Registry32 } else { [Microsoft.Win32.RegistryView]::Registry64 }))
+                $nk = $base.CreateSubKey($keyPath)
+                try { $nk.SetValue('DoNotUpdateToEdgeWithChromium', 1, [Microsoft.Win32.RegistryValueKind]::DWord) } finally { $nk.Close(); $base.Close() }
+                Write-Wv2Log ("已写视图 $view：$keyPath\DoNotUpdateToEdgeWithChromium = 1") 'ok'
+            } catch {
+                # 这一层失败不该拖垮整次安装：记警告，继续硬化目录
+                Write-Wv2Log ("写 DoNotUpdateToEdgeWithChromium（视图 $view）失败：" + $_.Exception.Message) 'warn'
+            }
         }
     }
 

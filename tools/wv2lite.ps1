@@ -222,7 +222,12 @@ try {
                 if (-not (Test-Path -LiteralPath $obj.installedPath)) { throw "文件未就位：$($obj.installedPath)" }
                 $n = @(Get-ChildItem -LiteralPath $obj.installedPath -Recurse -File).Count
                 Write-Wv2Log ("文件已就位：{0} 个（{1}）" -f $n, $obj.installedPath) 'ok'
-                if (-not $WhatIf) { Write-Wv2ClientRegistry -Version $Version -Location (Split-Path -Parent $obj.installedPath) }
+                if (-not $WhatIf) {
+                    Write-Wv2ClientRegistry -Version $Version -Location (Split-Path -Parent $obj.installedPath)
+                    # 安装器铺文件的路径不会走 Install-Wv2Runtime，这里也要清理旧版本目录
+                    $removed = Remove-Wv2OldVersions -InstallRoot (Split-Path -Parent $obj.installedPath) -KeepOld $KeepOld
+                    $obj | Add-Member -NotePropertyName removedVersions -NotePropertyValue @($removed) -Force
+                }
             } else {
                 $obj = Install-Wv2Runtime -StageDir $StageDir -Version $Version -InstallRoot $InstallRoot -KeepOld $KeepOld -Force:$Force -WhatIf:$WhatIf
                 $obj.action = 'install'
@@ -430,6 +435,18 @@ try {
     if ($_.ScriptStackTrace) { Write-Wv2Log ('位置：' + $_.ScriptStackTrace) 'err' }
     $obj = New-Wv2Result -Action $Action.ToLower()
     $obj.errors = @($_.Exception.Message)
+    # 关键：异常路径也要写 SimpleOut，否则安装器只会看到"脚本未返回状态"，拿不到真正原因
+    if ($SimpleOut) {
+        try {
+            Write-SimpleOut -Path $SimpleOut -Pairs @{
+                status  = 'failed'
+                code    = 2
+                reason  = $_.Exception.Message
+                version = $(if ($Version) { $Version } else { '' })
+                errors  = $_.Exception.Message
+            }
+        } catch { }
+    }
     if ($Result) {
         $obj.logPath = $script:Wv2LogFile
         $obj.finishedAt = (Get-Date).ToString('o')
@@ -437,6 +454,7 @@ try {
     }
     exit 2
 }
+
 
 
 

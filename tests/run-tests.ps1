@@ -18,6 +18,7 @@ $libDir = Join-Path $repoRoot 'build\lib'
 . (Join-Path $libDir 'Payload.ps1')
 . (Join-Path $libDir 'Guard.ps1')
 . (Join-Path $libDir 'Optimize.ps1')
+. (Join-Path $libDir 'Install.ps1')
 
 Initialize-Wv2Log -Path (Join-Path $env:TEMP ('wv2lite-tests-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'))
 
@@ -284,6 +285,25 @@ Test-Case 'A8 运行中汇总：宿主 PID 必须解析出来（优雅关闭靠�
     }
 }
 
+Test-Case 'B7 旧版本清理：只留最近 KeepOld 个（临时目录）' {
+    $root = Join-Path $env:TEMP ('wv2prune-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
+    New-Item -ItemType Directory -Force -Path $root | Out-Null
+    try {
+        foreach ($v in '1.0.0.1', '1.0.0.2', '1.0.0.3') {
+            $d = Join-Path $root $v
+            New-Item -ItemType Directory -Force -Path $d | Out-Null
+            [IO.File]::WriteAllBytes((Join-Path $d 'x.dll'), [byte[]](1..4))
+        }
+        $removed = @(Remove-Wv2OldVersions -InstallRoot $root -KeepOld 1)
+        Assert-Equal 2 $removed.Count '应删掉两个旧版本'
+        Assert-True (Test-Path -LiteralPath (Join-Path $root '1.0.0.3')) '最新版本应保留'
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $root '1.0.0.1'))) '最旧版本应删除'
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $root '1.0.0.2'))) '中间版本应删除'
+    } finally {
+        Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Test-Case 'B6 没有 WebView2 进程时，运行汇总不能因 $null.Count 抛异常' {
     $emptyRoot = Join-Path $env:TEMP ('wv2-empty-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
     New-Item -ItemType Directory -Force -Path $emptyRoot | Out-Null
@@ -377,6 +397,7 @@ if (Test-Path -LiteralPath $fixtureRoot) { Remove-Item -LiteralPath $fixtureRoot
 Write-Host ("`n=== 结果：通过 {0} / 失败 {1} / 跳过 {2} ===" -f $script:Pass, $script:Fail, $script:Skipped) `
     $(if ($script:Fail -eq 0) { 'Green' } else { 'Red' })
 if ($script:Fail -gt 0) { exit 1 } else { exit 0 }
+
 
 
 
