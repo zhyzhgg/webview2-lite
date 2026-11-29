@@ -25,7 +25,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Status', 'Probe', 'Install', 'Uninstall', 'Optimize', 'Restore', 'Link', 'Clean')]
+    [ValidateSet('Status', 'Probe', 'Install', 'Uninstall', 'Optimize', 'Restore', 'Link', 'Clean', 'Tidy')]
     [string]$Action = 'Status',
 
     [string]$Version,
@@ -344,6 +344,68 @@ try {
                 })
                 $obj.undoPath = $up
             }
+            Write-ResultAndExit -ResultObject $obj -Code 0
+        }
+
+        'Tidy' {
+            # 清理"别人的" WebView2 卸载项与它的卸载器文件（典型：作者包留在 64 位视图里的
+            # unins000.*，指向的版本目录早已不存在）。只删"死"的，活的不动。
+            if (-not (Test-Wv2Admin) -and -not $WhatIf) {
+                $obj = New-Wv2Result -Action 'tidy'
+                $obj.errors = @('需要管理员权限')
+                Write-Wv2Log '需要管理员权限' 'err'
+                Write-ResultAndExit -ResultObject $obj -Code 40
+            }
+            $root = Get-Wv2EdgeWebViewRoot
+            $appRoot = Join-Path $root 'Application'
+            $ourKey = '{A1C7F3B2-5E4D-4A8B-9C1E-0F2D3B4A5C6D}_is1'
+            $removed = New-Object System.Collections.ArrayList
+
+            $entries = @(Get-Wv2UninstallEntries)
+            foreach ($e in $entries) {
+                if ($e.key -eq $ourKey) { continue }
+                if ($e.displayName -notmatch 'WebView2|EdgeWebView') { continue }
+                if ($e.displayVersion -and (Test-Path -LiteralPath (Join-Path $appRoot $e.displayVersion))) {
+                    Write-Wv2Log ("保留（版本目录还在）：{0} {1}（视图 {2}）" -f $e.displayName, $e.displayVersion, $e.view)
+                    continue
+                }
+                Write-Wv2Log ("发现死卸载项：{0} {1}（视图 {2}，{3}）" -f $e.displayName, $e.displayVersion, $e.view, $e.uninstallString) 'warn'
+                if ($WhatIf) { [void]$removed.Add($e.key); continue }
+                try {
+                    Remove-Wv2UninstallEntry -View $e.view -Key $e.key
+                    Write-Wv2Log ("已删除卸载项：{0}" -f $e.key) 'ok'
+                    [void]$removed.Add($e.key)
+                } catch { Write-Wv2Log ("删卸载项失败 {0}：{1}" -f $e.key, $_.Exception.Message) 'warn' }
+            }
+
+            # 再清孤儿卸载器文件：root 下 unins* 若没有任何卸载项引用，就是别人留下的
+            # （-WhatIf 时把"刚才判定要删的条目"也算作已删，否则它们还会被当成引用者）
+            $entries2 = @(Get-Wv2UninstallEntries)
+            $referenced = @{}
+            foreach ($e in $entries2) {
+                if ($removed -contains $e.key) { continue }
+                # 必须指向我们这棵 EdgeWebView 才算"引用"：别的软件也各有自己的 unins000.exe
+                if ($e.uninstallString -and $e.uninstallString.ToLowerInvariant().Contains($root.ToLowerInvariant() + '\')) {
+                    if ($e.uninstallString -match '(unins\d+\.exe)') { $referenced[$matches[1].ToLowerInvariant()] = $true }
+                }
+            }
+            foreach ($f in @(Get-ChildItem -LiteralPath $root -File -Filter 'unins*' -ErrorAction SilentlyContinue)) {
+                $stemExe = (([IO.Path]::GetFileNameWithoutExtension($f.Name)) + '.exe').ToLowerInvariant()
+                if ($referenced.ContainsKey($stemExe)) { continue }
+                Write-Wv2Log ("发现孤儿卸载器文件：" + $f.Name) 'warn'
+                if ($WhatIf) { [void]$removed.Add($f.Name); continue }
+                try {
+                    Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop
+                    Write-Wv2Log ("已删除：" + $f.Name) 'ok'
+                    [void]$removed.Add($f.Name)
+                } catch { Write-Wv2Log ("删文件失败 " + $f.Name + "：" + $_.Exception.Message) 'warn' }
+            }
+
+            $obj = New-Wv2Result -Action 'tidy'
+            $obj.status = 'ok'
+            $obj.installedPath = $root
+            $obj | Add-Member -NotePropertyName removedEntries -NotePropertyValue @($removed) -Force
+            Write-SimpleOut -Path $SimpleOut -Pairs @{ status = 'ok'; removed = @($removed).Count; root = $root }
             Write-ResultAndExit -ResultObject $obj -Code 0
         }
 

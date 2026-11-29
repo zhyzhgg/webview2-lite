@@ -68,6 +68,46 @@ function Get-Wv2RegisteredVersion {
     } finally { $k.Close() }
 }
 
+function Get-Wv2UninstallEntries {
+    <#
+      .SYNOPSIS
+        列出 32/64 两个视图里的卸载项（同一个程序可能只登记在其中一个视图，作者包就登记在 64 位视图）。
+    #>
+    $out = New-Object System.Collections.ArrayList
+    $path = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
+    foreach ($view in '32', '64') {
+        $rv = if ($view -eq '32') { [Microsoft.Win32.RegistryView]::Registry32 } else { [Microsoft.Win32.RegistryView]::Registry64 }
+        $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, $rv)
+        try {
+            $k = $base.OpenSubKey($path)
+            if (-not $k) { continue }
+            foreach ($n in @($k.GetSubKeyNames())) {
+                $sk = $base.OpenSubKey(($path + '\' + $n))
+                if (-not $sk) { continue }
+                [void]$out.Add([pscustomobject]@{
+                    view             = $view
+                    key              = $n
+                    displayName      = [string]$sk.GetValue('DisplayName', '')
+                    displayVersion   = [string]$sk.GetValue('DisplayVersion', '')
+                    uninstallString  = [string]$sk.GetValue('UninstallString', '')
+                    installLocation  = [string]$sk.GetValue('InstallLocation', '')
+                })
+                $sk.Close()
+            }
+            $k.Close()
+        } finally { $base.Close() }
+    }
+    return @($out)
+}
+
+function Remove-Wv2UninstallEntry {
+    param([Parameter(Mandatory)][string]$View, [Parameter(Mandatory)][string]$Key)
+    $path = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
+    $rv = if ($View -eq '32') { [Microsoft.Win32.RegistryView]::Registry32 } else { [Microsoft.Win32.RegistryView]::Registry64 }
+    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, $rv)
+    try { $base.DeleteSubKeyTree(($path + '\' + $Key), $false) } finally { $base.Close() }
+}
+
 function Remove-Wv2PerUserLeftovers {
     <#
       .SYNOPSIS
