@@ -7,14 +7,20 @@ param([Parameter(Mandatory)][string]$Out)
 
 $ErrorActionPreference = 'SilentlyContinue'
 $kv = [ordered]@{
-    running    = 0
-    hosts      = ''
-    services   = ''
-    tasks      = 0
-    edgecore   = 0
-    hardened   = 0
-    registered = ''
-    installed  = ''
+    running     = 0
+    hosts       = ''
+    services    = ''
+    tasks       = 0
+    edgecore    = 0
+    hardened    = 0
+    registered  = ''
+    installed   = ''
+    edge        = 0
+    edgever     = ''
+    lastmode    = ''
+    lastharden  = -1
+    lastedgecore = -1
+    lastblockedge = -1
 }
 
 try {
@@ -82,7 +88,36 @@ try {
     $pv = $null
     $ck = $base.OpenSubKey($clientKey)
     if ($ck) { $pv = $ck.GetValue('pv', $null); $ck.Close() }
+    # 系统 Edge 是否还在（决定 EdgeCore 去留与"删除/只禁用"的默认值）
+    $edgeKey = 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{56EB18F8-B008-4CBD-B6D2-8C97FE7E9062}'
+    $ek = $base.OpenSubKey($edgeKey)
+    if ($ek) {
+        $edgePv = $ek.GetValue('pv', $null)
+        $ek.Close()
+        if ($edgePv) { $kv.edge = 1; $kv.edgever = [string]$edgePv }
+    }
     $base.Close()
+    $edgeExe = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft\Edge\Application\msedge.exe'
+    if (Test-Path -LiteralPath $edgeExe) { $kv.edge = 1 }
+
+    # 上次安装时选的优化项（重装沿用，作者 Edge-Lite 的做法）
+    $lastIni = Join-Path $env:ProgramData 'webview2-lite\last-options.ini'
+    if (Test-Path -LiteralPath $lastIni) {
+        $sec = ''
+        foreach ($line in Get-Content -LiteralPath $lastIni) {
+            $t = $line.Trim()
+            if ($t -match '^\[(.+)\]$') { $sec = $matches[1]; continue }
+            if ($sec -eq 'options' -and $t -match '^([^=]+)=(.*)$') {
+                $k = $matches[1].Trim(); $v = $matches[2].Trim()
+                switch ($k) {
+                    'mode'      { $kv.lastmode = $v }
+                    'harden'    { $kv.lastharden = [int]$v }
+                    'edgecore'  { if ($v -eq 'auto') { $kv.lastedgecore = 1 } elseif ($v -eq 'skip') { $kv.lastedgecore = 0 } }
+                    'blockedge' { $kv.lastblockedge = [int]$v }
+                }
+            }
+        }
+    }
     if ($pv) {
         $kv.registered = $pv
         if (Test-Path -LiteralPath (Join-Path $appRoot $pv)) { $kv.installed = $pv }

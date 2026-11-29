@@ -95,6 +95,27 @@ Test-Case 'A3 进程宿主链解析（合成父链，不起进程）' {
     Assert-Equal 'GameViewer.exe' $o2.Name '传入非 msedgewebview2 的 PID 时原样返回它自己'
 }
 
+Test-Case 'A5 安装器脚本：注册"程序和功能"卸载项、兼容原版 /UPDATE 与 /EDGECORE 参数' {
+    $iss = Get-Content -LiteralPath (Join-Path $repoRoot 'build\installer\webview2-lite.iss') -Raw
+    Assert-True ($iss -match '(?m)^AppId=\{\{') 'AppId 固定（卸载项身份）'
+    Assert-True ($iss -match '(?m)^UninstallDisplayName=') 'UninstallDisplayName 存在'
+    Assert-True ($iss -match '(?m)^\[UninstallRun\]') 'UninstallRun 段存在'
+    Assert-True ($iss -notmatch 'CreateUninstallRegKey=no') '不得关闭卸载项注册'
+    Assert-True ($iss -notmatch 'Uninstallable=no') '不得标记为不可卸载'
+    Assert-True ($iss -match "Param\('UPDATE'") '支持 /UPDATE= 别名（与作者包一致）'
+    Assert-True ($iss -match "raw = '1'") '/EDGECORE=1|0 别名'
+    Assert-True ($iss -match 'DetEdge = 1') '检测原版 Edge 的取舍分支'
+}
+
+Test-Case 'A6 安装流程：清按用户残留、记住上次选项' {
+    $inst = Get-Content -LiteralPath (Join-Path $repoRoot 'build\lib\Install.ps1') -Raw
+    $cli = Get-Content -LiteralPath (Join-Path $repoRoot 'tools\wv2lite.ps1') -Raw
+    Assert-True ($inst -match 'function Remove-Wv2PerUserLeftovers') '有按用户残留清理函数'
+    Assert-True ($inst -match 'function Write-Wv2LastOptions') '有"记住上次选项"函数'
+    Assert-True ($cli -match 'Remove-Wv2PerUserLeftovers') '安装流程调用清理'
+    Assert-True ($cli -match 'Write-Wv2LastOptions') '安装成功后写入 last-options'
+}
+
 Write-Host "`n=== B 构造级（假包，不碰真机） ===" -ForegroundColor Cyan
 
 $fixtureRoot = Join-Path $env:TEMP ('wv2-fixture-' + [guid]::NewGuid().ToString('n'))

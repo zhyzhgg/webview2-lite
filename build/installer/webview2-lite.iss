@@ -68,7 +68,8 @@ var
   ChkClose, ChkEdgeCore, ChkBlockEdge, ChkHarden: TNewCheckBox;
   RdoDelete, RdoDisable, RdoKeep: TNewRadioButton;
   DetRunning, DetTasks, DetEdgeCore, DetHardened: Integer;
-  DetHosts, DetServices, DetRegistered, DetInstalled: String;
+  DetEdge, DetLastHarden, DetLastEdgeCore, DetLastBlockEdge: Integer;
+  DetHosts, DetServices, DetRegistered, DetInstalled, DetEdgeVer, DetLastMode: String;
   ProbeDone, UpToDateOnly: Boolean;
 
 { ---------------- 小工具（必须定义在使用之前） ---------------- }
@@ -98,6 +99,60 @@ begin
     if Trim(S) <> '' then Result := StrToInt(Trim(S));
   except
   end;
+end;
+
+function ParamFirst(const A, B, Def: String): String;
+begin
+  if Trim(A) <> '' then Result := A
+  else if Trim(B) <> '' then Result := B
+  else Result := Def;
+end;
+
+function NormalizeUpdate(const S, Def: String): String;
+var
+  L: String;
+begin
+  L := Lowercase(Trim(S));
+  if (L = 'delete') or (L = 'disable') or (L = 'keep') or (L = 'none') then Result := L
+  else Result := Def;
+end;
+
+{ 更新服务处理方式：/UPDATE= > /OPTIMIZE= > 上次选择 > 默认（有原版 Edge 用 disable，否则 delete） }
+function EffectiveOptMode: String;
+var
+  raw, def: String;
+begin
+  if DetEdge = 1 then def := 'disable' else def := 'delete';
+  raw := ParamFirst(Param('UPDATE', ''), Param('OPTIMIZE', ''), DetLastMode);
+  if Trim(raw) = '' then raw := def;
+  Result := NormalizeUpdate(raw, def);
+end;
+
+{ 目录 ACL 硬化：显式开关 > 上次选择 > 默认（没有原版 Edge 才硬化） }
+function EffectiveHarden: Boolean;
+var
+  raw: String;
+begin
+  raw := Trim(Param('HARDEN', ''));
+  if raw <> '' then Result := ParamBool('HARDEN', True)
+  else if DetLastHarden >= 0 then Result := (DetLastHarden = 1)
+  else Result := (DetEdge = 0);
+end;
+
+{ EdgeCore：/EDGECORE=1|0|auto|skip > 上次选择 > auto；原版 Edge 还在时一律保留 }
+function EffectiveEdgeCore: String;
+var
+  raw: String;
+begin
+  raw := Lowercase(Trim(Param('EDGECORE', '')));
+  if (raw = '1') or (raw = 'auto') then Result := 'auto'
+  else if (raw = '0') or (raw = 'skip') then Result := 'skip'
+  else if DetLastEdgeCore >= 0 then
+  begin
+    if DetLastEdgeCore = 1 then Result := 'auto' else Result := 'skip';
+  end
+  else Result := 'auto';
+  if DetEdge = 1 then Result := 'skip';
 end;
 
 { 探测/结果侧信道统一用 INI：Inno 自带 GetIniString，无需自己解析行 }
@@ -136,6 +191,12 @@ begin
   DetHardened := IntOr(ProbeVal('hardened', '0'), 0);
   DetRegistered := ProbeVal('registered', '');
   DetInstalled := ProbeVal('installed', '');
+  DetEdge := IntOr(ProbeVal('edge', '0'), 0);
+  DetEdgeVer := ProbeVal('edgever', '');
+  DetLastMode := ProbeVal('lastmode', '');
+  DetLastHarden := IntOr(ProbeVal('lastharden', '-1'), -1);
+  DetLastEdgeCore := IntOr(ProbeVal('lastedgecore', '-1'), -1);
+  DetLastBlockEdge := IntOr(ProbeVal('lastblockedge', '-1'), -1);
 end;
 
 { ---------------- 结果落盘（/RESULT= 指定） ---------------- }
@@ -170,7 +231,8 @@ begin
     Parent := OptPage.Surface;
     Left := 0; Top := Y; Width := OptPage.SurfaceWidth; AutoSize := False; Height := 32;
     Caption := '将安装 WebView2 ' + MyVer + '（29 个文件 / 520.6 MiB）；当前已装：' +
-               Pick(DetInstalled = '', '无', DetInstalled);
+               Pick(DetInstalled = '', '无', DetInstalled) +
+               Pick(DetEdge = 1, '；检测到原版 Edge，默认改为"只禁用"并保留 EdgeCore', '');
     WordWrap := True;
   end;
   Y := Y + 36;
@@ -244,8 +306,8 @@ begin
     Parent := OptPage.Surface;
     Left := 0; Top := Y; Width := OptPage.SurfaceWidth; Height := 18;
     Caption := '删除 EdgeCore 文件夹';
-    Checked := DetEdgeCore = 1;
-    Enabled := DetEdgeCore = 1;
+    Checked := (EffectiveEdgeCore = 'auto') and (DetEdgeCore = 1);
+    Enabled := (DetEdgeCore = 1) and (DetEdge = 0);
   end;
   Y := Y + 17;
   LblEdgeCoreHint := TNewStaticText.Create(OptPage);
@@ -253,7 +315,8 @@ begin
   begin
     Parent := OptPage.Surface;
     Left := 12; Top := Y; Width := OptPage.SurfaceWidth - 12; Height := 16;
-    if DetEdgeCore = 1 then Caption := '删除系统 Edge 遗留的 EdgeCore 目录'
+    if DetEdge = 1 then Caption := '检测到原版 Edge（' + DetEdgeVer + '），EdgeCore 保留不动'
+    else if DetEdgeCore = 1 then Caption := '删除系统 Edge 遗留的 EdgeCore 目录'
     else Caption := '这台电脑上没有 EdgeCore 文件夹，不用删';
     Font.Color := clGray;
   end;
@@ -265,7 +328,7 @@ begin
     Parent := OptPage.Surface;
     Left := 0; Top := Y; Width := OptPage.SurfaceWidth; Height := 18;
     Caption := '阻止 Edge 被重新安装（推荐）';
-    Checked := ParamBool('BLOCKEDGE', True);
+    if ParamBool('BLOCKEDGE', DetLastBlockEdge <> 0) then Checked := True else Checked := False;
   end;
   Y := Y + 17;
   with TNewStaticText.Create(OptPage) do
@@ -283,7 +346,7 @@ begin
     Parent := OptPage.Surface;
     Left := 0; Top := Y; Width := OptPage.SurfaceWidth; Height := 18;
     Caption := '目录 ACL 硬化（强力封堵，推荐）';
-    Checked := ParamBool('HARDEN', True);
+    Checked := ParamBool('HARDEN', EffectiveHarden);
   end;
   Y := Y + 17;
   with TNewStaticText.Create(OptPage) do
@@ -295,7 +358,7 @@ begin
     WordWrap := True;
   end;
 
-  case Lowercase(Param('OPTIMIZE', 'delete')) of
+  case EffectiveOptMode of
     'disable': RdoDisable.Checked := True;
     'keep', 'none': RdoKeep.Checked := True;
   else
@@ -351,10 +414,10 @@ function BuildInstallParams: String;
 var
   OptMode, EdgeCoreMode: String;
 begin
-  OptMode := Lowercase(Param('OPTIMIZE', ''));
-  if (OptMode = '') then OptMode := SelectedOptMode;
+  OptMode := EffectiveOptMode;
+  if (RdoDelete <> nil) then OptMode := SelectedOptMode;
 
-  EdgeCoreMode := Lowercase(Param('EDGECORE', 'auto'));
+  EdgeCoreMode := EffectiveEdgeCore;
   if (ChkEdgeCore <> nil) then
   begin
     if ChkEdgeCore.Checked then EdgeCoreMode := 'auto' else EdgeCoreMode := 'skip';

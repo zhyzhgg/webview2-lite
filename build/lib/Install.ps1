@@ -68,6 +68,62 @@ function Get-Wv2RegisteredVersion {
     } finally { $k.Close() }
 }
 
+function Remove-Wv2PerUserLeftovers {
+    <#
+      .SYNOPSIS
+        清理"按用户安装"的 WebView2 残留（HKCU 客户端键 + %LOCALAPPDATA%\Microsoft\EdgeWebView）。
+      .DESCRIPTION
+        按用户的实例优先级高于机器级，不清掉会盖住我们装的那份。作者包也会做这一步。
+        返回值是要点：清掉了哪些、哪些因为不存在而跳过。
+    #>
+    param([switch]$WhatIf)
+    $done = New-Object System.Collections.ArrayList
+    $clientPath = 'Software\Microsoft\EdgeUpdate\Clients\' + $script:Wv2ClientGuid
+    $statePath  = 'Software\Microsoft\EdgeUpdate\ClientState\' + $script:Wv2ClientGuid
+    $hive = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::CurrentUser, [Microsoft.Win32.RegistryView]::Default)
+    try {
+        foreach ($p in @($clientPath, $statePath)) {
+            $exists = $false
+            try { $exists = ($null -ne $hive.OpenSubKey($p)) } catch { }
+            if (-not $exists) { continue }
+            if ($WhatIf) { [void]$done.Add("HKCU\$p（计划删除）"); continue }
+            try { $hive.DeleteSubKeyTree($p, $false); [void]$done.Add("HKCU\$p") } catch { Write-Wv2Log ("清理 HKCU\$p 失败：" + $_.Exception.Message) 'warn' }
+        }
+    } finally { $hive.Close() }
+
+    $perUserDir = Join-Path $env:LOCALAPPDATA 'Microsoft\EdgeWebView'
+    if (Test-Path -LiteralPath $perUserDir) {
+        if ($WhatIf) { [void]$done.Add("$perUserDir（计划删除）") }
+        else {
+            try { Remove-Item -LiteralPath $perUserDir -Recurse -Force -ErrorAction Stop; [void]$done.Add($perUserDir) }
+            catch { Write-Wv2Log ("清理按用户目录失败：" + $_.Exception.Message) 'warn' }
+        }
+    }
+    if ($done.Count -gt 0) { Write-Wv2Log ('已清理按用户残留：' + ($done -join '；')) 'ok' }
+    else { Write-Wv2Log '没有按用户的 WebView2 残留' }
+    return @($done)
+}
+
+function Write-Wv2LastOptions {
+    <#
+      .SYNOPSIS
+        记住这次选的优化项，下次安装时预选（作者 Edge-Lite 的做法）。
+    #>
+    param([string]$Mode, [bool]$Harden, [string]$EdgeCore, [bool]$BlockEdge, [string]$Version)
+    $dir = $script:Wv2StateDir
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $lines = @(
+        '[options]'
+        ("mode=" + $Mode)
+        ("harden=" + $(if ($Harden) { 1 } else { 0 }))
+        ("edgecore=" + $EdgeCore)
+        ("blockedge=" + $(if ($BlockEdge) { 1 } else { 0 }))
+        ("version=" + $Version)
+        ("savedAt=" + (Get-Date).ToString('o'))
+    )
+    [IO.File]::WriteAllText((Join-Path $dir 'last-options.ini'), (($lines -join "`r`n") + "`r`n"), (New-Object System.Text.ASCIIEncoding))
+}
+
 function Get-Wv2InstalledVersions {
     param([string]$InstallRoot)
     if (-not $InstallRoot) { $InstallRoot = (Get-Wv2ApplicationRoot) }

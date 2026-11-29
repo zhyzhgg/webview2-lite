@@ -227,6 +227,10 @@ try {
                 Write-ResultAndExit -ResultObject $obj -Code 10
             }
 
+            # 2.5) 清按用户的 WebView2 残留（HKCU 客户端键 / %LOCALAPPDATA%），否则会盖住机器级安装
+            $cleaned = Remove-Wv2PerUserLeftovers -WhatIf:$WhatIf
+            $obj | Add-Member -NotePropertyName cleaned -NotePropertyValue $cleaned -Force
+
             # 3) 优化项
             $undoPath = $null
             if (-not $SkipOptimize -and $Optimize -ne 'none') {
@@ -259,6 +263,9 @@ try {
 
             $obj.status = 'ok'
             Write-Wv2Log ("安装完成：{0}" -f $Version) 'ok'
+            if (-not $WhatIf) {
+                Write-Wv2LastOptions -Mode $Optimize -Harden:([bool]$Harden) -EdgeCore $EdgeCore -BlockEdge:([bool]$BlockEdge) -Version $Version
+            }
             Write-SimpleOut -Path $SimpleOut -Pairs @{
                 status  = 'ok'
                 version = $Version

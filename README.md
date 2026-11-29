@@ -60,6 +60,33 @@ WebView2Lite-Setup-<ver>-x64.exe /VERYSILENT /RESULT=C:\tmp\r.json
 2. 带 `SeRestorePrivilege` 的官方安装器仍可能绕过 DACL；
 3. Windows 功能更新可能重置策略。判据：重启后看 `edgeupdate` 的启动类型有没有变回去。
 
+## 卸载
+
+装完后和普通软件一样出现在**控制面板「程序和功能」**（Inno 默认注册：`AppId` + `UninstallDisplayName` + `UninstallDisplayIcon`，卸载入口就是 `C:\Program Files (x86)\Microsoft\EdgeWebView\unins000.exe`，与作者包的路径一致），双击即可卸载，也可以命令行：
+
+```powershell
+"C:\Program Files (x86)\Microsoft\EdgeWebView\unins000.exe" /VERYSILENT /NORESTART
+```
+
+卸载做三件事：删运行时版本目录、删 `Clients/ClientState\{F3017226}` 注册项、删 `litesetup` 脚本；**不动**你选的封堵设置（想还原封堵另外跑 `wv2lite.ps1 -Action Restore`）。正在被使用的文件交给 Inno 的重启后删除机制。
+
+## 与原版包的参数兼容
+
+作者的 CLI 是 `/UPDATE=DELETE|DISABLE|KEEP`、`/EDGECORE=1|0`、`/BLOCKEDGE=1|0`、`/FORCECLOSE`，本项目**两套都认**：
+
+| 作者包 | 本项目 | 说明 |
+|---|---|---|
+| `/UPDATE=delete\|disable\|keep` | `/OPTIMIZE=delete\|disable\|keep\|none` | `/UPDATE=` 优先，等同 |
+| `/EDGECORE=1\|0` | `/EDGECORE=auto\|skip` | `1`=`auto`、`0`=`skip` |
+| `/BLOCKEDGE=1\|0` | 同名 | 默认都是 1 |
+| `/FORCECLOSE` | 同名 | 强制结束占用 WebView2 的进程 |
+| — | `/HARDEN=0\|1` | 本项目新增：目录 ACL 硬化 |
+
+一处**有意的默认值差异**：**检测到原版 Edge 时**，本项目默认把"更新服务"从 `delete` 降为 `disable`、EdgeCore 强制保留、ACL 硬化默认关闭——因为删/hardening 会连带影响原版 Edge 自己的更新与修复。作者包也是这个思路（"检测到原版 Edge 时自动保留 Edge 需要的文件"）。
+
+另外重装时会**沿用上次勾的选项**（存在 `%ProgramData%\webview2-lite\last-options.ini`），不用每次重选。
+
+
 ## 目录结构
 
 ```
