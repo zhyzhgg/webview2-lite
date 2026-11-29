@@ -1,0 +1,430 @@
+; ============================================================================
+;  webview2-lite · 安装器脚本（Inno Setup 6）
+;  由 build.ps1 调用：
+;    ISCC.exe /DMyVersion=158.0.4370.45 /DPayloadDir=... /DRepoRoot=... /DOutDir=...
+;  向导只负责"选选项 + 铺文件"；注册表/优化/结果落盘交给 {app}\litesetup\wv2lite.ps1
+;  （与面板、测试共用同一套逻辑，避免两处实现漂移）。
+; ============================================================================
+
+#ifndef MyVersion
+  #error 需要 /DMyVersion=<版本号>
+#endif
+#ifndef PayloadDir
+  #error 需要 /DPayloadDir=<载荷目录>
+#endif
+#ifndef RepoRoot
+  #error 需要 /DRepoRoot=<仓库根>
+#endif
+#ifndef OutDir
+  #define OutDir "..\..\artifacts\installer"
+#endif
+
+[Setup]
+AppId={{A1C7F3B2-5E4D-4A8B-9C1E-0F2D3B4A5C6D}
+AppName=WebView2 Lite Runtime
+AppVerName=WebView2 Lite Runtime {#MyVersion}
+AppVersion={#MyVersion}
+AppPublisher=webview2-lite (unofficial)
+DefaultDirName={commonpf32}\Microsoft\EdgeWebView
+DefaultGroupName=WebView2 Lite
+DisableDirPage=yes
+DisableProgramGroupPage=yes
+DisableWelcomePage=no
+PrivilegesRequired=admin
+ArchitecturesAllowed=x64compatible
+Compression=lzma2/max
+SolidCompression=yes
+LZMAUseSeparateProcess=yes
+WizardStyle=modern
+OutputDir={#OutDir}
+OutputBaseFilename=WebView2Lite-Setup-{#MyVersion}-x64
+UninstallDisplayName=WebView2 Lite Runtime {#MyVersion}
+UninstallDisplayIcon={app}\Application\{#MyVersion}\msedgewebview2.exe
+CloseApplications=no
+RestartApplications=no
+SetupLogging=yes
+AllowNoIcons=yes
+UsedUserAreasWarning=no
+
+[Files]
+Source: "{#PayloadDir}\*"; DestDir: "{app}\Application\{#MyVersion}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#RepoRoot}\tools\wv2lite.ps1"; DestDir: "{app}\litesetup"; Flags: ignoreversion
+Source: "{#RepoRoot}\tools\wv2probe.ps1"; DestDir: "{app}\litesetup"; Flags: ignoreversion
+Source: "{#RepoRoot}\build\lib\*.ps1"; DestDir: "{app}\litesetup\lib"; Flags: ignoreversion
+Source: "{#RepoRoot}\build\profiles\lite.json"; DestDir: "{app}\litesetup\profiles"; Flags: ignoreversion
+; 向导页阶段就要探测，但那时 {app} 还没铺下来 → 单独临时释放
+Source: "{#RepoRoot}\tools\wv2probe.ps1"; DestDir: "{tmp}"; Flags: dontcopy
+
+[UninstallRun]
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\litesetup\wv2lite.ps1"" -Action Uninstall -Close -Quiet"; Flags: runhidden waituntilterminated; RunOnceId: "Wv2LiteUninstall"
+
+[Code]
+const
+  MyVer = '{#MyVersion}';
+
+var
+  OptPage: TWizardPage;
+  LblSummary, LblRunning, LblSvcHint, LblEdgeCoreHint: TNewStaticText;
+  ChkClose, ChkEdgeCore, ChkBlockEdge, ChkHarden: TNewCheckBox;
+  RdoDelete, RdoDisable, RdoKeep: TNewRadioButton;
+  DetRunning, DetTasks, DetEdgeCore, DetHardened: Integer;
+  DetHosts, DetServices, DetRegistered, DetInstalled: String;
+  ProbeDone, UpToDateOnly: Boolean;
+
+{ ---------------- 小工具（必须定义在使用之前） ---------------- }
+function Pick(const Cond: Boolean; const A, B: String): String;
+begin
+  if Cond then Result := A else Result := B;
+end;
+
+function Param(const Name, Def: String): String;
+begin
+  Result := ExpandConstant('{param:' + Name + '|' + Def + '}');
+end;
+
+function ParamBool(const Name: String; Def: Boolean): Boolean;
+var
+  S: String;
+begin
+  S := Lowercase(Param(Name, ''));
+  if S = '' then Result := Def
+  else Result := (S = '1') or (S = 'yes') or (S = 'true');
+end;
+
+function IntOr(const S: String; Def: Integer): Integer;
+begin
+  Result := Def;
+  try
+    if Trim(S) <> '' then Result := StrToInt(Trim(S));
+  except
+  end;
+end;
+
+{ 探测/结果侧信道统一用 INI：Inno 自带 GetIniString，无需自己解析行 }
+function ProbeVal(const Key, Def: String): String;
+begin
+  Result := GetIniString('probe', Key, Def, ExpandConstant('{tmp}\wv2probe.ini'));
+end;
+
+function ResultVal(const Key, Def: String): String;
+begin
+  Result := GetIniString('result', Key, Def, ExpandConstant('{tmp}\wv2install.ini'));
+end;
+{ ---------------- 向导页阶段探测 ---------------- }
+procedure RunProbe;
+var
+  TmpPs, TmpOut, Params: String;
+  Code: Integer;
+begin
+  if ProbeDone then Exit;
+  ProbeDone := True;
+  try
+    ExtractTemporaryFile('wv2probe.ps1');
+  except
+    Exit;
+  end;
+  TmpPs := ExpandConstant('{tmp}\wv2probe.ps1');
+  TmpOut := ExpandConstant('{tmp}\wv2probe.ini');
+  DeleteFile(TmpOut);
+  Params := '-NoProfile -ExecutionPolicy Bypass -File "' + TmpPs + '" -Out "' + TmpOut + '"';
+  Exec('powershell.exe', Params, '', SW_HIDE, ewWaitUntilTerminated, Code);
+  DetRunning := IntOr(ProbeVal('running', '0'), 0);
+  DetHosts := ProbeVal('hosts', '');
+  DetServices := ProbeVal('services', '');
+  DetTasks := IntOr(ProbeVal('tasks', '0'), 0);
+  DetEdgeCore := IntOr(ProbeVal('edgecore', '0'), 0);
+  DetHardened := IntOr(ProbeVal('hardened', '0'), 0);
+  DetRegistered := ProbeVal('registered', '');
+  DetInstalled := ProbeVal('installed', '');
+end;
+
+{ ---------------- 结果落盘（/RESULT= 指定） ---------------- }
+procedure WriteResultKV(const Status, Reason: String);
+var
+  Path: String;
+begin
+  Path := Param('RESULT', '');
+  if Path = '' then Exit;
+  SaveStringToFile(Path,
+    'schemaVersion=1' + #13#10 +
+    'tool=webview2-lite' + #13#10 +
+    'action=install' + #13#10 +
+    'status=' + Status + #13#10 +
+    'reason=' + Reason + #13#10 +
+    'version=' + MyVer + #13#10 +
+    'previousVersion=' + DetInstalled + #13#10 +
+    'finishedAt=' + GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':') + #13#10, False);
+end;
+
+{ ---------------- 优化选项页 ---------------- }
+procedure CreateOptPage;
+var
+  Y: Integer;
+begin
+  OptPage := CreateCustomPage(wpSelectDir, '优化选项', '按需勾选；改动都会写入撤销记录，日后可还原');
+
+  Y := 0;
+  LblSummary := TNewStaticText.Create(OptPage);
+  with LblSummary do
+  begin
+    Parent := OptPage.Surface;
+    Left := 0; Top := Y; Width := OptPage.SurfaceWidth; AutoSize := False; Height := 32;
+    Caption := '将安装 WebView2 ' + MyVer + '（29 个文件 / 520.6 MiB）；当前已装：' +
+               Pick(DetInstalled = '', '无', DetInstalled);
+    WordWrap := True;
+  end;
+  Y := Y + 36;
+
+  LblRunning := TNewStaticText.Create(OptPage);
+  with LblRunning do
+  begin
+    Parent := OptPage.Surface;
+    Left := 0; Top := Y; Width := OptPage.SurfaceWidth; AutoSize := False; Height := 30;
+    if DetRunning > 0 then
+      Caption := '正在使用 WebView2 的程序：' + DetHosts + '（' + IntToStr(DetRunning) + ' 个进程）'
+    else
+      Caption := '未检测到正在使用 WebView2 的程序';
+    WordWrap := True;
+  end;
+  Y := Y + 30;
+
+  ChkClose := TNewCheckBox.Create(OptPage);
+  with ChkClose do
+  begin
+    Parent := OptPage.Surface;
+    Left := 0; Top := Y; Width := OptPage.SurfaceWidth; Height := 18;
+    Caption := '安装前自动关闭这些程序（窗口会消失）';
+    Checked := DetRunning > 0;
+    Visible := DetRunning > 0;
+  end;
+  if DetRunning > 0 then Y := Y + 22;
+
+  LblSvcHint := TNewStaticText.Create(OptPage);
+  with LblSvcHint do
+  begin
+    Parent := OptPage.Surface;
+    Left := 0; Top := Y; Width := OptPage.SurfaceWidth; Height := 18;
+    Caption := 'Edge 更新服务和计划任务';
+    Font.Style := [fsBold];
+  end;
+  Y := Y + 20;
+
+  RdoDelete := TNewRadioButton.Create(OptPage);
+  with RdoDelete do
+  begin
+    Parent := OptPage.Surface;
+    Left := 12; Top := Y; Width := 130; Height := 18; Caption := '删除（推荐）';
+  end;
+  RdoDisable := TNewRadioButton.Create(OptPage);
+  with RdoDisable do
+  begin
+    Parent := OptPage.Surface;
+    Left := 148; Top := Y; Width := 100; Height := 18; Caption := '只禁用';
+  end;
+  RdoKeep := TNewRadioButton.Create(OptPage);
+  with RdoKeep do
+  begin
+    Parent := OptPage.Surface;
+    Left := 252; Top := Y; Width := 80; Height := 18; Caption := '不动';
+  end;
+  Y := Y + 20;
+
+  with TNewStaticText.Create(OptPage) do
+  begin
+    Parent := OptPage.Surface;
+    Left := 12; Top := Y; Width := OptPage.SurfaceWidth - 12; Height := 16;
+    Caption := '删除更新服务、计划任务和 EdgeUpdate 目录';
+    Font.Color := clGray;
+  end;
+  Y := Y + 20;
+
+  ChkEdgeCore := TNewCheckBox.Create(OptPage);
+  with ChkEdgeCore do
+  begin
+    Parent := OptPage.Surface;
+    Left := 0; Top := Y; Width := OptPage.SurfaceWidth; Height := 18;
+    Caption := '删除 EdgeCore 文件夹';
+    Checked := DetEdgeCore = 1;
+    Enabled := DetEdgeCore = 1;
+  end;
+  Y := Y + 17;
+  LblEdgeCoreHint := TNewStaticText.Create(OptPage);
+  with LblEdgeCoreHint do
+  begin
+    Parent := OptPage.Surface;
+    Left := 12; Top := Y; Width := OptPage.SurfaceWidth - 12; Height := 16;
+    if DetEdgeCore = 1 then Caption := '删除系统 Edge 遗留的 EdgeCore 目录'
+    else Caption := '这台电脑上没有 EdgeCore 文件夹，不用删';
+    Font.Color := clGray;
+  end;
+  Y := Y + 20;
+
+  ChkBlockEdge := TNewCheckBox.Create(OptPage);
+  with ChkBlockEdge do
+  begin
+    Parent := OptPage.Surface;
+    Left := 0; Top := Y; Width := OptPage.SurfaceWidth; Height := 18;
+    Caption := '阻止 Edge 被重新安装（推荐）';
+    Checked := ParamBool('BLOCKEDGE', True);
+  end;
+  Y := Y + 17;
+  with TNewStaticText.Create(OptPage) do
+  begin
+    Parent := OptPage.Surface;
+    Left := 12; Top := Y; Width := OptPage.SurfaceWidth - 12; Height := 16;
+    Caption := '防止系统更新把 Microsoft Edge 装回来';
+    Font.Color := clGray;
+  end;
+  Y := Y + 20;
+
+  ChkHarden := TNewCheckBox.Create(OptPage);
+  with ChkHarden do
+  begin
+    Parent := OptPage.Surface;
+    Left := 0; Top := Y; Width := OptPage.SurfaceWidth; Height := 18;
+    Caption := '目录 ACL 硬化（强力封堵，推荐）';
+    Checked := ParamBool('HARDEN', True);
+  end;
+  Y := Y + 17;
+  with TNewStaticText.Create(OptPage) do
+  begin
+    Parent := OptPage.Surface;
+    Left := 12; Top := Y; Width := OptPage.SurfaceWidth - 12; Height := 30;
+    Caption := '清空 EdgeUpdate 目录并禁止 Everyone 写入/执行，阻止更新器重新落地';
+    Font.Color := clGray;
+    WordWrap := True;
+  end;
+
+  case Lowercase(Param('OPTIMIZE', 'delete')) of
+    'disable': RdoDisable.Checked := True;
+    'keep', 'none': RdoKeep.Checked := True;
+  else
+    RdoDelete.Checked := True;
+  end;
+end;
+
+procedure InitializeWizard;
+begin
+  RunProbe;
+  CreateOptPage;
+  UpToDateOnly := (DetInstalled = MyVer) and (not ParamBool('FORCE', False));
+  if UpToDateOnly then
+  begin
+    if WizardSilent then
+    begin
+      WriteResultKV('up-to-date', 'same-version');
+      Abort;
+    end;
+  end;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if UpToDateOnly and (CurPageID = wpWelcome) then
+  begin
+    MsgBox('已经安装 WebView2 ' + MyVer + '（与本次相同），无需重复安装。' + #13#10#13#10 +
+           '如需覆盖安装，请以 /FORCE 启动安装程序。', mbInformation, MB_OK);
+    Result := False;
+    Exit;
+  end;
+  if (OptPage <> nil) and (CurPageID = OptPage.ID) then
+  begin
+    if (DetRunning > 0) and (not ChkClose.Checked) and (not ParamBool('ALLOWRUNNING', False)) then
+    begin
+      MsgBox('还有 ' + IntToStr(DetRunning) + ' 个 WebView2 进程在运行：' + DetHosts + #13#10#13#10 +
+             '请先关闭这些程序，或勾选「安装前自动关闭这些程序」。', mbError, MB_OK);
+      Result := False;
+      Exit;
+    end;
+  end;
+end;
+
+function SelectedOptMode: String;
+begin
+  if (RdoDisable <> nil) and RdoDisable.Checked then Result := 'disable'
+  else if (RdoKeep <> nil) and RdoKeep.Checked then Result := 'keep'
+  else Result := 'delete';
+end;
+
+function BuildInstallParams: String;
+var
+  OptMode, EdgeCoreMode: String;
+begin
+  OptMode := Lowercase(Param('OPTIMIZE', ''));
+  if (OptMode = '') then OptMode := SelectedOptMode;
+
+  EdgeCoreMode := Lowercase(Param('EDGECORE', 'auto'));
+  if (ChkEdgeCore <> nil) then
+  begin
+    if ChkEdgeCore.Checked then EdgeCoreMode := 'auto' else EdgeCoreMode := 'skip';
+  end;
+
+  Result := '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\litesetup\wv2lite.ps1') + '"'
+    + ' -Action Install -AlreadyPlaced -Version "' + MyVer + '"'
+    + ' -Optimize ' + OptMode
+    + ' -EdgeCore ' + EdgeCoreMode
+    + ' -KeepOld ' + Param('KEEPOLD', '2')
+    + ' -Result "' + ExpandConstant('{tmp}\wv2install-result.json') + '"'
+    + ' -SimpleOut "' + ExpandConstant('{tmp}\wv2install.ini') + '"'
+    + ' -Quiet';
+
+  if ((ChkBlockEdge <> nil) and ChkBlockEdge.Checked) or ParamBool('BLOCKEDGE', False) then
+    Result := Result + ' -BlockEdge';
+
+  if ((ChkHarden <> nil) and ChkHarden.Checked) or ParamBool('HARDEN', False) then
+    Result := Result + ' -Harden';
+
+  if ParamBool('NOPROGRAMDATA', False) then
+    Result := Result + ' -NoProgramData';
+
+  if (DetRunning > 0) then
+  begin
+    if (ChkClose <> nil) and ChkClose.Checked then
+      Result := Result + ' -Close -ForceClose'
+    else
+    begin
+      if ParamBool('CLOSE', False) then Result := Result + ' -Close';
+      if ParamBool('FORCECLOSE', False) then Result := Result + ' -Close -ForceClose';
+    end;
+  end;
+
+  if ParamBool('ALLOWRUNNING', False) then Result := Result + ' -AllowRunning';
+  if ParamBool('FORCE', False) then Result := Result + ' -Force';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Code: Integer;
+  Params, Status, Reason, ResultPath: String;
+begin
+  if CurStep <> ssPostInstall then Exit;
+
+  Params := BuildInstallParams;
+  Log('运行安装步骤：' + Params);
+  Exec('powershell.exe', Params, '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Log('安装步骤返回码：' + IntToStr(Code));
+
+  Status := ResultVal('status', '');
+  Reason := ResultVal('reason', '');
+
+  ResultPath := Param('RESULT', '');
+  if ResultPath <> '' then
+  begin
+    if FileExists(ExpandConstant('{tmp}\wv2install-result.json')) then
+      CopyFile(ExpandConstant('{tmp}\wv2install-result.json'), ResultPath, False)
+    else
+      WriteResultKV(Pick(Status = '', 'failed', Status), Pick(Reason = '', 'no-output', Reason));
+  end;
+
+  if (Status <> '') and (Status <> 'ok') then
+  begin
+    if not WizardSilent then
+      MsgBox('运行时文件已复制，但注册/优化步骤未成功（status=' + Status + '）。' + #13#10#13#10 +
+             '可稍后重跑安装程序，或用 litesetup\wv2lite.ps1 -Action Status 查看详情。', mbError, MB_OK);
+    RaiseException('webview2-lite 安装步骤失败：' + Status);
+  end;
+end;
+
+
+

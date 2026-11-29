@@ -1,0 +1,355 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    webview2-lite 运行时命令行（安装器与 Edge 便携面板共用入口）。
+
+.DESCRIPTION
+    安装器 / 面板 / 手工都调这一个脚本：
+      Status    本机状态（已注册版本、已装版本、运行中程序、封堵状态）
+      Probe     只探测运行中的 WebView2 程序（安装器用来决定是否拦住）
+      Install   安装或更新运行时（复制/注册/优化/清理旧版本）
+      Uninstall 卸载
+      Optimize  只执行优化项（封堵）
+      Restore   按 undo 记录还原优化项
+
+    结果统一写到 -Result 指定的 JSON（schemaVersion=1），面板只读它，不解析控制台输出。
+
+.PARAMETER Close
+    允许关闭正在使用运行时的程序（优雅关闭；配合 -ForceClose 才强制结束）。
+
+.PARAMETER AllowRunning
+    只对"装新版本目录"放行：老版本的进程继续跑旧运行时，新会话用新版本。
+
+.PARAMETER AlreadyPlaced
+    文件已由安装器铺好（Inno 的 [Files] 段），这里只做注册表/优化/清理。
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet('Status', 'Probe', 'Install', 'Uninstall', 'Optimize', 'Restore')]
+    [string]$Action = 'Status',
+
+    [string]$Version,
+    [string]$StageDir,
+    [string]$InstallRoot,
+    [string]$Result,
+    [string]$UndoPath,
+    [string]$SimpleOut,
+
+    [ValidateSet('delete', 'disable', 'keep', 'none')][string]$Optimize = 'delete',
+    [ValidateSet('auto', 'skip')][string]$EdgeCore = 'auto',
+    [switch]$BlockEdge,
+    [switch]$Harden,
+    [switch]$NoProgramData,
+    [switch]$SkipOptimize,
+
+    [switch]$AlreadyPlaced,
+    [switch]$Close,
+    [switch]$ForceClose,
+    [switch]$AllowRunning,
+    [int]$KeepOld = 2,
+    [switch]$Force,
+    [switch]$WhatIf,
+    [switch]$Quiet
+)
+
+$ErrorActionPreference = 'Stop'
+
+# lib 定位：仓库内 build\lib；安装后 {app}\litesetup\lib
+$candidates = @(
+    (Join-Path $PSScriptRoot 'lib'),
+    (Join-Path (Split-Path -Parent $PSScriptRoot) 'build\lib'),
+    (Join-Path $PSScriptRoot '..\build\lib')
+)
+$libDir = $null
+foreach ($c in $candidates) {
+    if (Test-Path -LiteralPath (Join-Path $c 'Common.ps1')) { $libDir = (Resolve-Path -LiteralPath $c).Path; break }
+}
+if (-not $libDir) { throw "找不到 lib 目录（查找过：$($candidates -join '; ')）" }
+
+. (Join-Path $libDir 'Common.ps1')
+. (Join-Path $libDir 'Payload.ps1')
+. (Join-Path $libDir 'Guard.ps1')
+. (Join-Path $libDir 'Optimize.ps1')
+. (Join-Path $libDir 'Install.ps1')
+
+$logPath = Join-Path $script:Wv2StateDir ('logs\wv2lite-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
+Initialize-Wv2Log -Path $logPath
+
+function Write-SimpleOut {
+    param([string]$Path, [hashtable]$Pairs)
+    if (-not $Path) { return }
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add('[result]')
+    foreach ($k in ($Pairs.Keys | Sort-Object)) {
+        $v = $Pairs[$k]
+        if ($null -eq $v) { $v = '' }
+        $lines.Add("$k=$v")
+    }
+    $dir = Split-Path -Parent $Path
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    [IO.File]::WriteAllText($Path, (($lines -join "`r`n") + "`r`n"), (New-Object System.Text.ASCIIEncoding))
+}
+function Write-ResultAndExit {
+    param($ResultObject, [int]$Code)
+    if ($SimpleOut -and -not (Test-Path -LiteralPath $SimpleOut)) {
+        $reason = ''
+        if ($ResultObject.PSObject.Properties['reason']) { $reason = [string]$ResultObject.reason }
+        Write-SimpleOut -Path $SimpleOut -Pairs @{
+            status  = [string]$ResultObject.status
+            code    = $Code
+            reason  = $reason
+            version = [string]$ResultObject.version
+            errors  = (($ResultObject.errors | Where-Object { $_ }) -join ' | ')
+        }
+    }
+    if ($Result) {
+        $ResultObject.logPath = $script:Wv2LogFile
+        $ResultObject.finishedAt = (Get-Date).ToString('o')
+        Write-Wv2Json -Path $Result -Object $ResultObject
+    }
+    exit $Code
+}
+
+function New-UndoPath {
+    $dir = Join-Path $script:Wv2StateDir 'undo'
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    return (Join-Path $dir ('undo-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.json'))
+}
+
+try {
+    switch ($Action) {
+
+        'Status' {
+            $st = Get-Wv2Status
+            Write-Wv2Log ("已注册版本：{0}（location={1}）" -f $(if ($st.registered) { $st.registered.version } else { '<无>' }), $(if ($st.registered) { $st.registered.location } else { '-' })) 'step'
+            Write-Wv2Log ("已装版本目录：{0}" -f (($st.versions | ForEach-Object { '{0}({1})' -f $_.name, (Format-Wv2Size $_.bytes) }) -join ', '))
+            Write-Wv2Log ("运行中 WebView2 进程：{0}" -f $st.runningTotal)
+            foreach ($r in $st.running) { Write-Wv2Log ("  - {0} × {1}" -f $r.host, $r.count) }
+            Write-Wv2Log ("封堵状态：{0}" -f $(if ($st.optimize.optimized) { '全部达标' } else { '待办 ' + $st.optimize.pending.Count + ' 条' })) $(if ($st.optimize.optimized) { 'ok' } else { 'warn' })
+            foreach ($p in $st.optimize.pending) { Write-Wv2Log ("  - " + $p) 'warn' }
+            $obj = New-Wv2Result -Action 'status'
+            $obj.status = 'ok'
+            $obj | Add-Member -NotePropertyName state -NotePropertyValue $st -Force
+            $svcText = (($st.optimize.services | ForEach-Object { $_.name + ':' + $_.startType }) -join ',')
+            Write-SimpleOut -Path $SimpleOut -Pairs @{
+                registered   = $(if ($st.registered) { $st.registered.version } else { '' })
+                location     = $(if ($st.registered) { $st.registered.location } else { '' })
+                versions     = (($st.versions | ForEach-Object { $_.name }) -join ',')
+                running      = $st.runningTotal
+                hosts        = (($st.running | ForEach-Object { $_.host + '(' + $_.count + ')' }) -join ';')
+                services     = $svcText
+                tasks        = $st.optimize.tasks.Count
+                edgecore     = $(if ($st.optimize.edgeCore.exists) { 1 } else { 0 })
+                optimized    = $(if ($st.optimize.optimized) { 1 } else { 0 })
+                pending      = $st.optimize.pending.Count
+                harden_dirs  = (($st.optimize.dirs | Where-Object { $_.hardened -eq $true } | ForEach-Object { $_.path }) -join ';')
+            }
+            Write-ResultAndExit -ResultObject $obj -Code 0
+        }
+
+        'Probe' {
+            $sum = Get-Wv2RunningSummary
+            $obj = New-Wv2Result -Action 'probe'
+            $obj.status = 'ok'
+            $obj.running = @($sum.items)
+            Write-Wv2Log ("运行中：{0} 个进程 / {1} 个宿主" -f $sum.total, $sum.items.Count)
+            foreach ($r in $sum.items) { Write-Wv2Log ("  - {0} × {1}" -f $r.host, $r.count) }
+            Write-SimpleOut -Path $SimpleOut -Pairs @{
+                running = $sum.total
+                hosts   = (($sum.items | ForEach-Object { $_.host + '(' + $_.count + ')' }) -join ';')
+            }
+            Write-ResultAndExit -ResultObject $obj -Code 0
+        }
+
+        'Install' {
+            if (-not (Test-Wv2Admin) -and -not $WhatIf) {
+                $obj = New-Wv2Result -Action 'install' -Version $Version
+                $obj.errors = @('需要管理员权限')
+                Write-Wv2Log '需要管理员权限（UAC 拒绝或未提权）' 'err'
+                Write-ResultAndExit -ResultObject $obj -Code 40
+            }
+            if (-not $Version) { throw 'Install 需要 -Version' }
+            if (-not $AlreadyPlaced -and -not $StageDir) { throw 'Install 需要 -StageDir，或加 -AlreadyPlaced' }
+
+            $obj = New-Wv2Result -Action 'install' -Version $Version
+            $obj.installedPath = Join-Path $(if ($InstallRoot) { $InstallRoot } else { Get-Wv2ApplicationRoot }) $Version
+
+            # 1) 运行中检查
+            $sum = Get-Wv2RunningSummary
+            $obj.running = @($sum.items)
+            if ($sum.total -gt 0) {
+                $reg = Get-Wv2RegisteredVersion
+                $sameVersion = ($reg -and $reg.version -eq $Version)
+                $blocking = $sameVersion -or (-not $AllowRunning)
+                Write-Wv2Log ("检测到 {0} 个 WebView2 进程（宿主：{1}）" -f $sum.total, (($sum.items | ForEach-Object { $_.host }) -join ', ')) 'warn'
+                if ($Close) {
+                    $mode = if ($ForceClose) { 'force' } else { 'graceful' }
+                    $g = Stop-Wv2RunningProcesses -Mode $mode -IncludeUpdater:($Optimize -ne 'keep' -and $Optimize -ne 'none') -TimeoutSec 8
+                    $obj.closed = @($g.closed)
+                    if ($g.totalAfter -gt 0) {
+                        $obj.status = 'failed'
+                        $obj.errors = @('仍有程序在使用 WebView2')
+                        $obj | Add-Member -NotePropertyName reason -NotePropertyValue 'running-apps' -Force
+                        Write-Wv2Log '关闭失败：仍有程序占用运行时' 'err'
+                        Write-ResultAndExit -ResultObject $obj -Code 41
+                    }
+                } elseif ($blocking) {
+                    $obj.status = 'failed'
+                    $obj.errors = @('有程序正在使用 WebView2，未允许关闭')
+                    $obj | Add-Member -NotePropertyName reason -NotePropertyValue 'running-apps' -Force
+                    Write-Wv2Log '已中止：请先关闭这些程序（或加 -Close）' 'err'
+                    Write-ResultAndExit -ResultObject $obj -Code 41
+                } else {
+                    Write-Wv2Log '装新版本目录：老进程继续用旧运行时，不打断' 'warn'
+                }
+            }
+
+            # 2) 文件与注册
+            if ($AlreadyPlaced) {
+                if (-not (Test-Path -LiteralPath $obj.installedPath)) { throw "文件未就位：$($obj.installedPath)" }
+                $n = @(Get-ChildItem -LiteralPath $obj.installedPath -Recurse -File).Count
+                Write-Wv2Log ("文件已就位：{0} 个（{1}）" -f $n, $obj.installedPath) 'ok'
+                if (-not $WhatIf) { Write-Wv2ClientRegistry -Version $Version -Location (Split-Path -Parent $obj.installedPath) }
+            } else {
+                $obj = Install-Wv2Runtime -StageDir $StageDir -Version $Version -InstallRoot $InstallRoot -KeepOld $KeepOld -Force:$Force -WhatIf:$WhatIf
+                $obj.action = 'install'
+            }
+            if ($obj.status -eq 'up-to-date') {
+                Write-ResultAndExit -ResultObject $obj -Code 10
+            }
+
+            # 3) 优化项
+            $undoPath = $null
+            if (-not $SkipOptimize -and $Optimize -ne 'none') {
+                $opt = Invoke-Wv2Optimize -Mode $Optimize -Harden:$Harden -BlockEdge:$BlockEdge `
+                        -EdgeCoreAuto:($EdgeCore -eq 'auto') -NoProgramData:$NoProgramData -WhatIf:$WhatIf
+                $obj.optimize = $opt.changes
+                $obj.harden = [pscustomobject]@{
+                    enabled  = [bool]$Harden
+                    dirs     = @($opt.changes.dirs)
+                    verified = ($opt.state.optimized -eq $true)
+                }
+                if (-not $WhatIf) {
+                    $undoPath = New-UndoPath
+                    Write-Wv2Json -Path $undoPath -Object ([pscustomobject]@{
+                        schemaVersion = 1
+                        createdAt     = (Get-Date).ToString('o')
+                        version       = $Version
+                        services      = @($opt.undo | Where-Object { $_.name })
+                        tasks         = @($opt.undo | Where-Object { $_.path -and $_.name -and -not $_.view })
+                        policies      = @($opt.undo | Where-Object { $_.view -and $_.name })
+                        dirs          = @($opt.undo | Where-Object { $_.path -and -not $_.name })
+                        regvalues     = @($opt.undo | Where-Object { $_.key })
+                    })
+                    $obj.undoPath = $undoPath
+                    Write-Wv2Log ("撤销记录：{0}" -f $undoPath) 'ok'
+                }
+            } else {
+                Write-Wv2Log '优化项已跳过'
+            }
+
+            $obj.status = 'ok'
+            Write-Wv2Log ("安装完成：{0}" -f $Version) 'ok'
+            Write-SimpleOut -Path $SimpleOut -Pairs @{
+                status  = 'ok'
+                version = $Version
+                running = $sum.total
+                closed  = $obj.closed.Count
+                undo    = $(if ($obj.undoPath) { $obj.undoPath } else { '' })
+            }
+            Write-ResultAndExit -ResultObject $obj -Code 0
+        }
+
+        'Uninstall' {
+            if (-not (Test-Wv2Admin) -and -not $WhatIf) {
+                $obj = New-Wv2Result -Action 'uninstall'
+                $obj.errors = @('需要管理员权限')
+                Write-ResultAndExit -ResultObject $obj -Code 40
+            }
+            $sum = Get-Wv2RunningSummary
+            if ($sum.total -gt 0 -and -not $Close) {
+                $obj = New-Wv2Result -Action 'uninstall'
+                $obj.running = @($sum.items)
+                $obj.status = 'failed'
+                $obj.errors = @('有程序正在使用 WebView2')
+                $obj | Add-Member -NotePropertyName reason -NotePropertyValue 'running-apps' -Force
+                Write-Wv2Log '卸载中止：请先关闭使用 WebView2 的程序' 'err'
+                Write-ResultAndExit -ResultObject $obj -Code 41
+            }
+            if ($sum.total -gt 0 -and $Close) {
+                [void](Stop-Wv2RunningProcesses -Mode $(if ($ForceClose) { 'force' } else { 'graceful' }) -TimeoutSec 8)
+            }
+            $obj = Uninstall-Wv2Runtime -InstallRoot $InstallRoot -WhatIf:$WhatIf
+            $obj.action = 'uninstall'
+            $obj.logPath = $script:Wv2LogFile
+            if ($UndoPath -and (Test-Path -LiteralPath $UndoPath)) {
+                Undo-Wv2Optimize -UndoPath $UndoPath -WhatIf:$WhatIf
+            }
+            Write-ResultAndExit -ResultObject $obj -Code 0
+        }
+
+        'Optimize' {
+            if (-not (Test-Wv2Admin) -and -not $WhatIf) {
+                $obj = New-Wv2Result -Action 'optimize'
+                $obj.errors = @('需要管理员权限')
+                Write-ResultAndExit -ResultObject $obj -Code 40
+            }
+            $opt = Invoke-Wv2Optimize -Mode $Optimize -Harden:$Harden -BlockEdge:$BlockEdge `
+                    -EdgeCoreAuto:($EdgeCore -eq 'auto') -NoProgramData:$NoProgramData -WhatIf:$WhatIf
+            $obj = New-Wv2Result -Action 'optimize'
+            $obj.status = 'ok'
+            $obj.optimize = $opt.changes
+            $obj.optimize = $opt.changes
+            $obj | Add-Member -NotePropertyName verified -NotePropertyValue ($opt.state.optimized -eq $true) -Force
+            if (-not $WhatIf) {
+                $up = New-UndoPath
+                Write-Wv2Json -Path $up -Object ([pscustomobject]@{
+                    schemaVersion = 1
+                    createdAt     = (Get-Date).ToString('o')
+                    services      = @($opt.undo | Where-Object { $_.name })
+                    tasks         = @($opt.undo | Where-Object { $_.path -and $_.name -and -not $_.view })
+                    policies      = @($opt.undo | Where-Object { $_.view -and $_.name })
+                    dirs          = @($opt.undo | Where-Object { $_.path -and -not $_.name })
+                    regvalues     = @($opt.undo | Where-Object { $_.key })
+                })
+                $obj.undoPath = $up
+            }
+            Write-ResultAndExit -ResultObject $obj -Code 0
+        }
+
+        'Restore' {
+            if (-not (Test-Wv2Admin) -and -not $WhatIf) {
+                $obj = New-Wv2Result -Action 'restore'
+                $obj.errors = @('需要管理员权限')
+                Write-ResultAndExit -ResultObject $obj -Code 40
+            }
+            if (-not $UndoPath) {
+                $dir = Join-Path $script:Wv2StateDir 'undo'
+                if (Test-Path -LiteralPath $dir) {
+                    $UndoPath = (Get-ChildItem -LiteralPath $dir -Filter 'undo-*.json' | Sort-Object Name -Descending | Select-Object -First 1).FullName
+                }
+            }
+            if (-not $UndoPath) { throw '找不到 undo 记录（-UndoPath 未给且目录为空）' }
+            Undo-Wv2Optimize -UndoPath $UndoPath -WhatIf:$WhatIf
+            $obj = New-Wv2Result -Action 'restore'
+            $obj.status = 'ok'
+            $obj.undoPath = $UndoPath
+            Write-ResultAndExit -ResultObject $obj -Code 0
+        }
+    }
+} catch {
+    Write-Wv2Log ('失败：' + $_.Exception.Message) 'err'
+    if ($_.ScriptStackTrace) { Write-Wv2Log ('位置：' + $_.ScriptStackTrace) 'err' }
+    $obj = New-Wv2Result -Action $Action.ToLower()
+    $obj.errors = @($_.Exception.Message)
+    if ($Result) {
+        $obj.logPath = $script:Wv2LogFile
+        $obj.finishedAt = (Get-Date).ToString('o')
+        try { Write-Wv2Json -Path $Result -Object $obj } catch { }
+    }
+    exit 2
+}
+
+
+
+

@@ -1,0 +1,151 @@
+#Requires -Version 5.1
+<#
+  webview2-lite · 公共常量与工具
+  被 build.ps1 / tools/wv2lite.ps1 共同 dot-source。
+  约定：只放"到处都要用"的东西，具体业务逻辑放各自 lib。
+#>
+
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = 'Stop'
+
+# ---------- 常量 ----------
+$script:Wv2ProductName   = 'WebView2 Lite Runtime'
+$script:Wv2ProductFull   = 'Microsoft Edge WebView2 Runtime (Lite, unofficial)'
+$script:Wv2Publisher     = 'webview2-lite (unofficial)'
+$script:Wv2ClientGuid    = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'   # WebView2 Runtime
+$script:Wv2EdgeGuid      = '{56EB18F8-B008-4CBD-B6D2-8C97FE7E9062}'   # Edge Stable
+$script:Wv2PolicyKey     = 'SOFTWARE\Policies\Microsoft\EdgeUpdate'
+$script:Wv2ClientsKey    = 'SOFTWARE\Microsoft\EdgeUpdate\Clients'
+$script:Wv2StateDir      = Join-Path $env:ProgramData 'webview2-lite'
+
+function Get-Wv2EdgeWebViewRoot {
+    $pf86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+    if ([string]::IsNullOrWhiteSpace($pf86)) { $pf86 = 'C:\Program Files (x86)' }
+    Join-Path $pf86 'Microsoft\EdgeWebView'
+}
+
+function Get-Wv2ApplicationRoot {
+    Join-Path (Get-Wv2EdgeWebViewRoot) 'Application'
+}
+
+function Get-Wv2RepoRoot {
+    # lib → build → repo
+    Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+}
+
+function Test-Wv2Admin {
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $p  = New-Object Security.Principal.WindowsPrincipal($id)
+    return $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+# ---------- 日志 ----------
+$script:Wv2LogFile = $null
+$script:Wv2LogLines = New-Object System.Collections.ArrayList
+
+function Initialize-Wv2Log {
+    param([string]$Path)
+    if ($Path) {
+        $dir = Split-Path -Parent $Path
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+        $script:Wv2LogFile = $Path
+    }
+}
+
+function Write-Wv2Log {
+    param(
+        [string]$Message,
+        [ValidateSet('info', 'ok', 'warn', 'err', 'step')][string]$Level = 'info'
+    )
+    $stamp = (Get-Date).ToString('HH:mm:ss')
+    $line  = '[{0}] [{1,-4}] {2}' -f $stamp, $Level.ToUpper(), $Message
+    [void]$script:Wv2LogLines.Add($line)
+    if ($script:Wv2LogFile) {
+        Add-Content -LiteralPath $script:Wv2LogFile -Value $line -Encoding UTF8
+    }
+    switch ($Level) {
+        'ok'   { Write-Host $line -ForegroundColor Green }
+        'warn' { Write-Host $line -ForegroundColor Yellow }
+        'err'  { Write-Host $line -ForegroundColor Red }
+        'step' { Write-Host $line -ForegroundColor Cyan }
+        default { Write-Host $line }
+    }
+}
+
+function Get-Wv2LogText { ($script:Wv2LogLines -join [Environment]::NewLine) }
+
+# ---------- JSON ----------
+function Write-Wv2Json {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)]$Object)
+    $dir = Split-Path -Parent $Path
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $json = $Object | ConvertTo-Json -Depth 12
+    # UTF-8 无 BOM，LF
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    [IO.File]::WriteAllText($Path, $json + "`n", $utf8)
+}
+
+function Read-Wv2Json {
+    param([Parameter(Mandatory)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { throw "找不到 JSON：$Path" }
+    return (Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json)
+}
+
+# ---------- 结果对象（安装器/面板共用契约） ----------
+function New-Wv2Result {
+    param([string]$Action = 'install', [string]$Version = '')
+    [pscustomobject]@{
+        schemaVersion   = 1
+        tool            = 'webview2-lite'
+        action          = $Action
+        status          = 'failed'          # ok | up-to-date | failed | cancelled
+        version         = $Version
+        previousVersion = $null
+        installedPath   = $null
+        mode            = $null
+        running         = @()
+        closed          = @()
+        optimize        = $null
+        harden          = $null
+        changed         = $null
+        undoPath        = $null
+        errors          = @()
+        logPath         = $null
+        finishedAt      = $null
+    }
+}
+
+function Complete-Wv2Result {
+    param(
+        [Parameter(Mandatory)]$Result,
+        [string]$ResultPath,
+        [int]$ExitCode = 0
+    )
+    $Result.finishedAt = (Get-Date).ToString('o')
+    $Result.logPath = $script:Wv2LogFile
+    if ($ResultPath) { Write-Wv2Json -Path $ResultPath -Object $Result }
+    $script:Wv2ExitCode = $ExitCode
+    return $ExitCode
+}
+
+# ---------- 档案（保留清单） ----------
+function Get-Wv2Profile {
+    param([string]$ProfilePath, [Parameter(Mandatory)][string]$Version)
+    if (-not $ProfilePath) { $ProfilePath = Join-Path (Get-Wv2RepoRoot) 'build\profiles\lite.json' }
+    if (-not (Test-Path -LiteralPath $ProfilePath)) { throw "找不到保留清单：$ProfilePath" }
+    $p = Read-Wv2Json -Path $ProfilePath
+    $p | Add-Member -NotePropertyName version -NotePropertyValue $Version -Force
+    foreach ($f in $p.files) {
+        if ($f.rel -eq '<ver>.manifest') { $f | Add-Member -NotePropertyName 'target' -NotePropertyValue ($Version + '.manifest') -Force }
+        else { $f | Add-Member -NotePropertyName 'target' -NotePropertyValue $f.rel -Force }
+    }
+    return $p
+}
+
+function Format-Wv2Size {
+    param([long]$Bytes)
+    if ($Bytes -ge 1GB) { return ('{0:N2} GiB' -f ($Bytes / 1GB)) }
+    if ($Bytes -ge 1MB) { return ('{0:N1} MiB' -f ($Bytes / 1MB)) }
+    if ($Bytes -ge 1KB) { return ('{0:N1} KiB' -f ($Bytes / 1KB)) }
+    return "$Bytes B"
+}

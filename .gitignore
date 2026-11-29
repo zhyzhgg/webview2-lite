@@ -1,0 +1,10 @@
+# 构建产物
+artifacts/
+*.7z
+*.exe
+!tools/*.ps1
+
+# 临时
+*.log
+*.tmp
+__pycache__/

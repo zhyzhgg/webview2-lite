@@ -1,0 +1,232 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    webview2-lite 测试。A=静态/单元，B=构造级（假包，不碰真机），C=真实比对（有产物时才跑）。
+.DESCRIPTION
+    设计原则：不需要网络、不需要管理员、不碰真实 Program Files/HKLM；
+    C 组只在 artifacts 与已安装目录都存在时执行。
+.EXAMPLE
+    powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1
+#>
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$libDir = Join-Path $repoRoot 'build\lib'
+. (Join-Path $libDir 'Common.ps1')
+. (Join-Path $libDir 'Payload.ps1')
+. (Join-Path $libDir 'Guard.ps1')
+. (Join-Path $libDir 'Optimize.ps1')
+
+Initialize-Wv2Log -Path (Join-Path $env:TEMP ('wv2lite-tests-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'))
+
+$script:Pass = 0
+$script:Fail = 0
+$script:Skipped = 0
+
+function Test-Case { param([string]$Name, [scriptblock]$Body)
+    try {
+        & $Body
+        $script:Pass++
+        Write-Host ("  [PASS] " + $Name) -ForegroundColor Green
+    } catch {
+        $script:Fail++
+        Write-Host ("  [FAIL] " + $Name + " → " + $_.Exception.Message) -ForegroundColor Red
+    }
+}
+function Assert-True { param($Cond, [string]$Msg)
+    if (-not $Cond) { throw ("断言失败：" + $Msg) }
+}
+function Assert-Equal { param($Expected, $Actual, [string]$Msg)
+    if ("$Expected" -ne "$Actual") { throw ("断言失败：$Msg（期望 '$Expected'，实际 '$Actual'）") }
+}
+function Skip-Case { param([string]$Name, [string]$Why)
+    $script:Skipped++
+    Write-Host ("  [SKIP] " + $Name + "（" + $Why + "）") -ForegroundColor DarkYellow
+}
+
+Write-Host "`n=== A 静态 / 单元 ===" -ForegroundColor Cyan
+
+Test-Case 'A1 保留清单：29 条、路径唯一、含版本化 manifest、实拷项正确' {
+    $p = Get-Wv2Profile -Version '1.2.3.4'
+    Assert-Equal 29 $p.fileCount 'fileCount'
+    Assert-Equal 29 @($p.files).Count 'files.Count'
+    $rels = @($p.files | ForEach-Object { $_.rel })
+    Assert-Equal 29 @($rels | Select-Object -Unique).Count '路径唯一'
+    Assert-True ($rels -contains '<ver>.manifest') '含 <ver>.manifest'
+    $manifestEntries = @($p.files | Where-Object { $_.rel -eq '<ver>.manifest' })
+    Assert-Equal '1.2.3.4.manifest' $manifestEntries[0].target 'manifest target 展开'
+    $copy = @($p.files | Where-Object { $_.linkMode -eq 'copy' } | ForEach-Object { $_.rel })
+    Assert-Equal 2 $copy.Count 'linkMode=copy 数量'
+    Assert-True ($copy -contains 'msedgewebview2.exe') 'copy 含 msedgewebview2.exe'
+    Assert-True ($copy -contains 'Locales\zh-TW.pak') 'copy 含 zh-TW.pak'
+    foreach ($f in $p.files) {
+        Assert-True ($f.size -gt 0) "$($f.rel) 大小应为正"
+        Assert-True ($f.why -and $f.why.Length -gt 3) "$($f.rel) 应有说明"
+    }
+}
+
+Test-Case 'A2 结果 JSON：字段齐备且能写读往返' {
+    $r = New-Wv2Result -Action 'install' -Version '1.2.3.4'
+    foreach ($k in 'schemaVersion', 'tool', 'action', 'status', 'version', 'previousVersion', 'installedPath',
+                   'running', 'closed', 'optimize', 'harden', 'errors', 'undoPath', 'logPath', 'finishedAt') {
+        Assert-True ($null -ne $r.PSObject.Properties[$k]) "缺字段 $k"
+    }
+    $tmp = Join-Path $env:TEMP ('wv2-result-' + [guid]::NewGuid().ToString('n') + '.json')
+    Write-Wv2Json -Path $tmp -Object $r
+    $back = Read-Wv2Json -Path $tmp
+    Assert-Equal '1' $back.schemaVersion 'schemaVersion'
+    Assert-Equal 'webview2-lite' $back.tool 'tool'
+    Remove-Item -LiteralPath $tmp -Force
+}
+
+Test-Case 'A3 进程宿主链解析（合成父链，不起进程）' {
+    $cache = @{
+        10 = [pscustomobject]@{ ProcessId = 10; ParentProcessId = 20; Name = 'msedgewebview2.exe' }
+        20 = [pscustomobject]@{ ProcessId = 20; ParentProcessId = 30; Name = 'msedgewebview2.exe' }
+        30 = [pscustomobject]@{ ProcessId = 30; ParentProcessId = 40; Name = 'GameViewer.exe' }
+        40 = [pscustomobject]@{ ProcessId = 40; ParentProcessId = 0;  Name = 'explorer.exe' }
+    }
+    $o = Get-Wv2ProcessOwnerChain -ProcessId 10 -Cache $cache
+    Assert-Equal 'GameViewer.exe' $o.Name '应跳过中间的 msedgewebview2 取宿主'
+    Assert-Equal 30 $o.Pid '宿主 PID'
+    $o2 = Get-Wv2ProcessOwnerChain -ProcessId 30 -Cache $cache
+    Assert-Equal 'GameViewer.exe' $o2.Name '传入非 msedgewebview2 的 PID 时原样返回它自己'
+}
+
+Write-Host "`n=== B 构造级（假包，不碰真机） ===" -ForegroundColor Cyan
+
+$fixtureRoot = Join-Path $env:TEMP ('wv2-fixture-' + [guid]::NewGuid().ToString('n'))
+$fixtureVer = '9.9.9.9'
+
+Test-Case 'B1 用假 Edge 载荷构造 zip → 取 29 文件 → 报告与校验和齐备' {
+    New-Item -ItemType Directory -Force -Path $fixtureRoot | Out-Null
+    $profile = Get-Wv2Profile -Version $fixtureVer
+    $stageSrc = Join-Path $fixtureRoot ('Edge_Portable\Edge\' + $fixtureVer)
+    New-Item -ItemType Directory -Force -Path $stageSrc | Out-Null
+    foreach ($f in $profile.files) {
+        $dst = Join-Path $stageSrc $f.target
+        $d = Split-Path -Parent $dst
+        if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
+        $bytes = New-Object byte[] ([Math]::Max(16, [int]([Math]::Min(2048, $f.size))))
+        [void][Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+        [IO.File]::WriteAllBytes($dst, $bytes)
+    }
+    $zipPath = Join-Path $fixtureRoot 'fixture.zip'
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $fixtureRoot 'Edge_Portable'), $zipPath)
+
+    $outDir = Join-Path $fixtureRoot 'artifacts'
+    & (Join-Path $repoRoot 'build\build.ps1') -Action BuildOnly -SourcePath $zipPath -Version $fixtureVer -OutDir $outDir -WithHash *> $null
+    Assert-Equal 0 $LASTEXITCODE 'build.ps1 退出码'
+
+    $stage = Join-Path $outDir ($fixtureVer + '\WebView2Lite-' + $fixtureVer + '-x64')
+    Assert-True (Test-Path -LiteralPath $stage) '载荷目录应生成'
+    $files = @(Get-ChildItem -LiteralPath $stage -Recurse -File)
+    Assert-Equal 29 $files.Count '载荷文件数'
+    Assert-True (Test-Path -LiteralPath (Join-Path $outDir ($fixtureVer + '\build-report.json'))) '应有 build-report.json'
+    Assert-True (Test-Path -LiteralPath (Join-Path $outDir ($fixtureVer + '\SHA256SUMS.txt'))) '应有 SHA256SUMS.txt'
+    $report = Read-Wv2Json -Path (Join-Path $outDir ($fixtureVer + '\build-report.json'))
+    Assert-Equal $fixtureVer $report.version '报告版本'
+    Assert-Equal 29 $report.fileCount '报告文件数'
+
+    # 与"安装目录"比对：同一份 → 应判 Identical
+    $cmp = Compare-Wv2PayloadWithInstall -Dir $stage -CompareDir $stage
+    Assert-True $cmp.Identical '自比对应为 Identical'
+    Assert-Equal 29 $cmp.Same '自比对应 29 个一致'
+}
+
+Test-Case 'B2 缺件时必须硬失败（不产出半成品）' {
+    $brokenRoot = Join-Path $fixtureRoot 'broken'
+    $srcVer = Join-Path $brokenRoot ('Edge_Portable\Edge\' + $fixtureVer)
+    New-Item -ItemType Directory -Force -Path $srcVer | Out-Null
+    Copy-Item -Path ((Join-Path $fixtureRoot ('Edge_Portable\Edge\' + $fixtureVer)) + '\*') -Destination $srcVer -Recurse -Force
+    Remove-Item -LiteralPath (Join-Path $srcVer 'msedge.dll') -Force
+    $zipBroken = Join-Path $fixtureRoot 'broken.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $brokenRoot 'Edge_Portable'), $zipBroken)
+    $outDir2 = Join-Path $fixtureRoot 'artifacts2'
+    & (Join-Path $repoRoot 'build\build.ps1') -Action BuildOnly -SourcePath $zipBroken -Version $fixtureVer -OutDir $outDir2 *> $null
+    Assert-True ($LASTEXITCODE -ne 0) '缺件时退出码应非 0'
+    $stage2 = Join-Path $outDir2 ($fixtureVer + '\WebView2Lite-' + $fixtureVer + '-x64')
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $outDir2 ($fixtureVer + '\build-report.json')))) '缺件不应产出报告'
+}
+
+Test-Case 'B3 封堵探测：结构完整，-WhatIf 不改变系统状态' {
+    $before = @{}
+    foreach ($v in '64', '32') {
+        foreach ($n in 'AutoUpdateCheckPeriodMinutes', 'UpdateDefault') {
+            $before["$v/$n"] = Get-Wv2PolicyValue -View $v -Name $n
+        }
+    }
+    $state = Get-Wv2OptimizeState
+    Assert-True ($null -ne $state.services) 'state.services'
+    Assert-Equal 2 @($state.services).Count '两个服务项'
+    Assert-True (@($state.dirs).Count -ge 2) '至少两个 EdgeUpdate 目录候选'
+    Assert-True ($null -ne $state.pending) 'state.pending'
+    $r = Invoke-Wv2Optimize -Mode disable -Harden -BlockEdge -EdgeCoreAuto -WhatIf
+    Assert-True ($null -ne $r.changes) 'changes'
+    foreach ($v in '64', '32') {
+        foreach ($n in 'AutoUpdateCheckPeriodMinutes', 'UpdateDefault') {
+            $now = Get-Wv2PolicyValue -View $v -Name $n
+            Assert-Equal $before["$v/$n"] $now "WhatIf 后 $v/$n 不应变化"
+        }
+    }
+    Assert-True (@($r.undo).Count -ge 0) 'undo 可空但应存在'
+}
+
+Test-Case 'B4 卸载记录结构（undo）能写读' {
+    $tmp = Join-Path $env:TEMP ('wv2-undo-' + [guid]::NewGuid().ToString('n') + '.json')
+    $obj = [pscustomobject]@{
+        schemaVersion = 1
+        createdAt     = (Get-Date).ToString('o')
+        services      = @([pscustomobject]@{ name = 'edgeupdate'; existed = $true; startType = 'Manual'; deleted = $false })
+        tasks         = @()
+        policies      = @([pscustomobject]@{ view = '64'; name = 'UpdateDefault'; existed = $false; value = $null })
+        dirs          = @([pscustomobject]@{ path = 'C:\Program Files\Microsoft\EdgeUpdate'; existed = $true; hadEntries = 0 })
+        regvalues     = @()
+    }
+    Write-Wv2Json -Path $tmp -Object $obj
+    $back = Read-Wv2Json -Path $tmp
+    Assert-Equal 'edgeupdate' $back.services[0].name '服务名'
+    Assert-Equal 'C:\Program Files\Microsoft\EdgeUpdate' $back.dirs[0].path '目录'
+    Remove-Item -LiteralPath $tmp -Force
+}
+
+Write-Host "`n=== C 真实比对（需要 artifacts 与已安装目录） ===" -ForegroundColor Cyan
+
+$installedRoot = Get-Wv2ApplicationRoot
+$installedDirs = @()
+if (Test-Path -LiteralPath $installedRoot) {
+    $installedDirs = @(Get-ChildItem -LiteralPath $installedRoot -Directory | Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' })
+}
+$artifactsRoot = Join-Path $repoRoot 'artifacts'
+
+if ($installedDirs.Count -eq 0) {
+    Skip-Case 'C1 与已安装版本逐字节比对' '本机没有已安装的 WebView2 版本目录'
+} else {
+    $ver = $installedDirs[0].Name
+    $stage = Join-Path $artifactsRoot ($ver + '\WebView2Lite-' + $ver + '-x64')
+    if (-not (Test-Path -LiteralPath $stage)) {
+        Skip-Case 'C1 与已安装版本逐字节比对' "缺产物 $stage（先跑 build.ps1 -Action BuildOnly）"
+    } else {
+        Test-Case ('C1 与已安装版本 {0} 逐字节比对（29/29）' -f $ver) {
+            $profile = Get-Wv2Profile -Version $ver
+            $check = Test-Wv2Payload -Dir $stage -Profile $profile -WithHash
+            Assert-True $check.Ok ('载荷自检：' + ($check.Problems -join ';'))
+            $cmp = Compare-Wv2PayloadWithInstall -Dir $stage -CompareDir $installedDirs[0].FullName
+            Assert-True $cmp.Identical ('差异：' + (($cmp.Differing + $cmp.OnlyInSource + $cmp.OnlyInTarget) -join ';'))
+            Assert-Equal 29 $cmp.Same '一致文件数'
+        }
+    }
+}
+
+# 清理构造级临时目录
+if (Test-Path -LiteralPath $fixtureRoot) { Remove-Item -LiteralPath $fixtureRoot -Recurse -Force -ErrorAction SilentlyContinue }
+
+Write-Host ("`n=== 结果：通过 {0} / 失败 {1} / 跳过 {2} ===" -f $script:Pass, $script:Fail, $script:Skipped) `
+    $(if ($script:Fail -eq 0) { 'Green' } else { 'Red' })
+if ($script:Fail -gt 0) { exit 1 } else { exit 0 }
+
+
+
