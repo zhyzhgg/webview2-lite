@@ -77,7 +77,8 @@ var
   RdoDelete, RdoDisable, RdoKeep: TNewRadioButton;
   DetRunning, DetTasks, DetEdgeCore, DetHardened: Integer;
   DetEdge, DetLastHarden, DetLastEdgeCore, DetLastBlockEdge: Integer;
-  DetHosts, DetServices, DetRegistered, DetInstalled, DetEdgeVer, DetLastMode, DetLastVersion: String;
+  DetHosts, DetServices, DetRegistered, DetInstalled, DetEdgeVer, DetLastMode, DetLastVersion,
+  DetPortableRoot, DetPortableVer: String;
   RepairMode: Boolean;
   ProbeDone, UpToDateOnly: Boolean;
 
@@ -204,6 +205,8 @@ begin
   DetEdgeVer := ProbeVal('edgever', '');
   DetLastMode := ProbeVal('lastmode', '');
   DetLastVersion := ProbeVal('lastversion', '');
+  DetPortableRoot := ProbeVal('portableroot', '');
+  DetPortableVer := ProbeVal('portablever', '');
   DetLastHarden := IntOr(ProbeVal('lastharden', '-1'), -1);
   DetLastEdgeCore := IntOr(ProbeVal('lastedgecore', '-1'), -1);
   DetLastBlockEdge := IntOr(ProbeVal('lastblockedge', '-1'), -1);
@@ -376,8 +379,8 @@ begin
     Left := 0; Top := Y; Width := OptPage.SurfaceWidth; Height := LH;
     Caption := '检测到同版本便携 Edge 时改用硬链接（省约 515 MiB）';
     Checked := True;
-    Enabled := (DetEdgeVer = MyVer);
-    Visible := (DetEdgeVer = MyVer);
+    Enabled := (DetPortableVer = MyVer);
+    Visible := (DetPortableVer = MyVer);
   end;
 
   case EffectiveOptMode of
@@ -418,9 +421,9 @@ begin
   ChkBlockEdge.Checked := ParamBool('BLOCKEDGE', DetLastBlockEdge <> 0);
   ChkHarden.Checked := ParamBool('HARDEN', EffectiveHarden);
   { 只有探测到"同版本便携 Edge"时才提供联动选项 }
-  ChkLink.Visible := (DetEdgeVer = MyVer);
-  ChkLink.Enabled := (DetEdgeVer = MyVer);
-  ChkLink.Checked := (DetEdgeVer = MyVer);
+  ChkLink.Visible := (DetPortableVer = MyVer);
+  ChkLink.Enabled := (DetPortableVer = MyVer);
+  ChkLink.Checked := (DetPortableVer = MyVer);
 end;
 
 procedure InitializeWizard;

@@ -17,6 +17,8 @@ $kv = [ordered]@{
     installed   = ''
     edge        = 0
     edgever     = ''
+    portableroot = ''
+    portablever  = ''
     lastmode    = ''
     lastversion = ''
     lastharden  = -1
@@ -106,28 +108,32 @@ try {
     $edgeExe = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft\Edge\Application\msedge.exe'
     if (Test-Path -LiteralPath $edgeExe) { $kv.edge = 1 }
 
-    # 上次安装时选的优化项（重装沿用，作者 Edge-Lite 的做法）
-    $lastIni = Join-Path $env:ProgramData 'webview2-lite\last-options.ini'
-    if (Test-Path -LiteralPath $lastIni) {
-        $sec = ''
-        foreach ($line in Get-Content -LiteralPath $lastIni) {
-            $t = $line.Trim()
-            if ($t -match '^\[(.+)\]$') { $sec = $matches[1]; continue }
-            if ($sec -eq 'options' -and $t -match '^([^=]+)=(.*)$') {
-                $k = $matches[1].Trim(); $v = $matches[2].Trim()
-                switch ($k) {
-                    'mode'      { $kv.lastmode = $v }
-                    'version'   { $kv.lastversion = $v }
-                    'harden'    { $kv.lastharden = [int]$v }
-                    'edgecore'  { if ($v -eq 'auto') { $kv.lastedgecore = 1 } elseif ($v -eq 'skip') { $kv.lastedgecore = 0 } }
-                    'blockedge' { $kv.lastblockedge = [int]$v }
-                }
-            }
+    # 便携 Edge：先看上次记住的路径，再从系统盘顶层目录里找 <根>[\<子>]\Edge\<ver>\msedge.dll
+    $candRoots = New-Object System.Collections.ArrayList
+    $lastIni0 = Join-Path $env:ProgramData 'webview2-lite\last-options.ini'
+    if (Test-Path -LiteralPath $lastIni0) {
+        foreach ($line in (Get-Content -LiteralPath $lastIni0 -ErrorAction SilentlyContinue)) {
+            if ($line -match '^\s*edgeroot\s*=\s*(.+)$') { [void]$candRoots.Add($matches[1].Trim()); break }
         }
     }
-    if ($pv) {
-        $kv.registered = $pv
-        if (Test-Path -LiteralPath (Join-Path $appRoot $pv)) { $kv.installed = $pv }
+    foreach ($d in (Get-ChildItem -LiteralPath ($env:SystemDrive + '\') -Directory -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Name -match 'Edge|App|Apps|Portable|Tools' })) {
+        [void]$candRoots.Add($d.FullName)
+    }
+    foreach ($c in $candRoots) {
+        if ([string]::IsNullOrWhiteSpace($c) -or -not (Test-Path -LiteralPath $c)) { continue }
+        $edgeDirs = New-Object System.Collections.ArrayList
+        $direct = Join-Path $c 'Edge'
+        if (Test-Path -LiteralPath $direct) { [void]$edgeDirs.Add($direct) }
+        foreach ($e in (Get-ChildItem -LiteralPath $c -Directory -Recurse -Depth 2 -ErrorAction SilentlyContinue |
+                        Where-Object { $_.Name -eq 'Edge' })) { [void]$edgeDirs.Add($e.FullName) }
+        foreach ($ed in $edgeDirs) {
+            $verDir = Get-ChildItem -LiteralPath $ed -Directory -ErrorAction SilentlyContinue |
+                      Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'msedge.dll')) } |
+                      Sort-Object Name -Descending | Select-Object -First 1
+            if ($verDir) { $kv.portableroot = (Split-Path -Parent $ed); $kv.portablever = $verDir.Name; break }
+        }
+        if ($kv.portablever) { break }
     }
 } catch { }
 

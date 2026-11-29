@@ -88,12 +88,22 @@ function Resolve-Wv2EdgeRootAuto {
     }
 
     foreach ($c in $cands) {
-        if ([string]::IsNullOrWhiteSpace($c)) { continue }
-        foreach ($probe in @((Join-Path (Join-Path $c 'Edge') $Version), (Join-Path $c $Version))) {
-            if (Test-Path -LiteralPath (Join-Path $probe 'msedge.dll')) {
-                Write-Wv2Log ("自动找到同版本便携 Edge：{0}" -f $c) 'ok'
-                return $c
+        if ([string]::IsNullOrWhiteSpace($c) -or -not (Test-Path -LiteralPath $c)) { continue }
+        $edgeDirs = New-Object System.Collections.ArrayList
+        $direct = Join-Path $c 'Edge'
+        if (Test-Path -LiteralPath $direct) { [void]$edgeDirs.Add($direct) }
+        foreach ($e in (Get-ChildItem -LiteralPath $c -Directory -Recurse -Depth 2 -ErrorAction SilentlyContinue |
+                        Where-Object { $_.Name -eq 'Edge' })) { [void]$edgeDirs.Add($e.FullName) }
+        foreach ($ed in $edgeDirs) {
+            if (Test-Path -LiteralPath (Join-Path (Join-Path $ed $Version) 'msedge.dll')) {
+                $root = Split-Path -Parent $ed
+                Write-Wv2Log ("自动找到同版本便携 Edge：{0}" -f $root) 'ok'
+                return $root
             }
+        }
+        if (Test-Path -LiteralPath (Join-Path (Join-Path $c $Version) 'msedge.dll')) {
+            Write-Wv2Log ("自动找到同版本便携 Edge：{0}" -f $c) 'ok'
+            return $c
         }
     }
     return $null
@@ -221,72 +231,73 @@ function Install-Wv2LinkedRuntime {
         [pscustomobject]@{ rel = $f.target; mode = $f.linkMode; srcFile = $srcFile; hasSrc = $hasSrc; copySrc = $copySrc }
     }
 
-    # 允许把"目标目录自己"当 fallback（安装器场景：文件已铺好，再改成硬链接）：
-    # 目标目录马上要被删掉，先把要实拷的文件挪到临时目录，否则取不到。
+    # 允许把"目标目录自己"当 fallback（安装器场景：文件已铺好，再改成硬链接）。
+    # 目标目录随后要被删掉重建，所以先把"必须实拷"的文件挪到临时目录。
     $stagedFromTarget = $null
-    if ($FallbackDir -and ([IO.Path]::GetFullPath($FallbackDir).TrimEnd('\') -ieq $target.TrimEnd('\'))) {
+    $sameAsTarget = ($FallbackDir -and ([IO.Path]::GetFullPath($FallbackDir).TrimEnd('\') -ieq $target.TrimEnd('\')))
+    if ($sameAsTarget) {
         $stagedFromTarget = Join-Path $env:TEMP ('wv2stage-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
         New-Item -ItemType Directory -Force -Path $stagedFromTarget | Out-Null
         foreach ($f in @($profile.files | Where-Object { $_.linkMode -eq 'copy' })) {
-            $srcFile = Join-Path $target $f.target
-            if (-not (Test-Path -LiteralPath $srcFile)) { continue }
+            $sf = Join-Path $target $f.target
+            if (-not (Test-Path -LiteralPath $sf)) { continue }
             $dst = Join-Path $stagedFromTarget $f.target
             $dstDir = Split-Path -Parent $dst
             if (-not (Test-Path -LiteralPath $dstDir)) { New-Item -ItemType Directory -Force -Path $dstDir | Out-Null }
-            Copy-Item -LiteralPath $srcFile -Destination $dst -Force
+            Copy-Item -LiteralPath $sf -Destination $dst -Force
         }
-        $FallbackDir = $stagedFromTarget
         Write-Wv2Log '把待实拷的文件先挪到临时目录（fallback 就是目标目录本身）'
-        # 计划是暂存之前算的，copySrc 还指着即将被删的目标目录，这里改指向暂存目录
+        # $plan 是暂存之前算的，copySrc 还指着即将被删的目标目录，这里改指向暂存目录
         foreach ($p in $plan) {
             if ($p.hasSrc) { continue }
             $cand = Join-Path $stagedFromTarget $p.rel
             if (Test-Path -LiteralPath $cand) { $p.copySrc = $cand }
         }
+        $FallbackDir = $stagedFromTarget
     }
+
     try {
         $missing = @($plan | Where-Object { -not $_.hasSrc -and -not $_.copySrc })
-    if ($missing.Count -gt 0) {
-        $result.missing = @($missing | ForEach-Object { $_.rel })
-        $msg = '源目录缺 {0} 个文件且没有 fallback：{1}' -f $missing.Count, (($missing | ForEach-Object { $_.rel }) -join ', ')
-        if ($WhatIf) { Write-Wv2Log ('[计划] ' + $msg) 'warn'; return $result }
-        throw $msg
-    }
-
-    if ($WhatIf) {
-        Write-Wv2Log ("[计划] 联动到 {0}：链接 {1} 个、实拷 {2} 个" -f $target,
-            @($plan | Where-Object { $_.hasSrc }).Count, @($plan | Where-Object { -not $_.hasSrc }).Count)
-        $result.status = 'planned'
-        return $result
-    }
-
-    if (Test-Path -LiteralPath $target) {
-        if (Test-Wv2VersionInUse -VersionDir $target) { throw "目标版本目录正被使用：$target" }
-        Remove-Item -LiteralPath $target -Recurse -Force
-    }
-    New-Item -ItemType Directory -Force -Path $target | Out-Null
-
-    foreach ($p in $plan) {
-        $dst = Join-Path $target $p.rel
-        $dstDir = Split-Path -Parent $dst
-        if (-not (Test-Path -LiteralPath $dstDir)) { New-Item -ItemType Directory -Force -Path $dstDir | Out-Null }
-        if ($p.hasSrc) {
-            New-Wv2HardLink -Link $dst -Target $p.srcFile
-            $result.linked += $p.rel
-        } else {
-            Copy-Item -LiteralPath $p.copySrc -Destination $dst -Force
-            $result.copied += $p.rel
+        if ($missing.Count -gt 0) {
+            $result.missing = @($missing | ForEach-Object { $_.rel })
+            $msg = '源目录缺 {0} 个文件且没有 fallback：{1}' -f $missing.Count, (($missing | ForEach-Object { $_.rel }) -join ', ')
+            if ($WhatIf) { Write-Wv2Log ('[计划] ' + $msg) 'warn'; return $result }
+            throw $msg
         }
-    }
-    Write-Wv2Log ("联动完成：硬链接 {0} 个、实拷 {1} 个（{2}）" -f $result.linked.Count, $result.copied.Count, $target) 'ok'
 
-    if (-not $SkipRegistry) {
-        Write-Wv2ClientRegistry -Version $Version -Location $InstallRoot
-    }
-    $result.status = 'ok'
-    return $result
+        if ($WhatIf) {
+            Write-Wv2Log ("[计划] 联动到 {0}：链接 {1} 个、实拷 {2} 个" -f $target,
+                @($plan | Where-Object { $_.hasSrc }).Count, @($plan | Where-Object { -not $_.hasSrc }).Count)
+            $result.status = 'planned'
+            return $result
+        }
+
+        if (Test-Path -LiteralPath $target) {
+            if (Test-Wv2VersionInUse -VersionDir $target) { throw "目标版本目录正被使用：$target" }
+            Remove-Item -LiteralPath $target -Recurse -Force
+        }
+        New-Item -ItemType Directory -Force -Path $target | Out-Null
+
+        foreach ($p in $plan) {
+            $dst = Join-Path $target $p.rel
+            $dstDir = Split-Path -Parent $dst
+            if (-not (Test-Path -LiteralPath $dstDir)) { New-Item -ItemType Directory -Force -Path $dstDir | Out-Null }
+            if ($p.hasSrc) {
+                New-Wv2HardLink -Link $dst -Target $p.srcFile
+                $result.linked += $p.rel
+            } else {
+                Copy-Item -LiteralPath $p.copySrc -Destination $dst -Force
+                $result.copied += $p.rel
+            }
+        }
+        Write-Wv2Log ("联动完成：硬链接 {0} 个、实拷 {1} 个（{2}）" -f $result.linked.Count, $result.copied.Count, $target) 'ok'
+
+        if (-not $SkipRegistry) {
+            Write-Wv2ClientRegistry -Version $Version -Location $InstallRoot
+        }
+        $result.status = 'ok'
+        return $result
     } finally {
         if ($stagedFromTarget) { Remove-Item -LiteralPath $stagedFromTarget -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
-
