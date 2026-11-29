@@ -72,7 +72,7 @@ const
 
 var
   OptPage: TWizardPage;
-  LblSummary, LblRunning, LblSvcHint, LblEdgeCoreHint: TNewStaticText;
+  LblSummary, LblRunning, LblSvcHint, LblEdgeCoreHint, LblSvcHint2, LblBlockHint, LblHardenHint: TNewStaticText;
   ChkClose, ChkEdgeCore, ChkBlockEdge, ChkHarden: TNewCheckBox;
   RdoDelete, RdoDisable, RdoKeep: TNewRadioButton;
   DetRunning, DetTasks, DetEdgeCore, DetHardened: Integer;
@@ -304,7 +304,8 @@ begin
   end;
   Y := Y + ScaleY(21);
 
-  with TNewStaticText.Create(OptPage) do
+  LblSvcHint2 := TNewStaticText.Create(OptPage);
+  with LblSvcHint2 do
   begin
     Parent := OptPage.Surface;
     Left := ScaleX(14); Top := Y; Width := OptPage.SurfaceWidth - ScaleX(14); Height := HH;
@@ -346,7 +347,8 @@ begin
   end;
   Y := Y + ScaleY(19);
 
-  with TNewStaticText.Create(OptPage) do
+  LblBlockHint := TNewStaticText.Create(OptPage);
+  with LblBlockHint do
   begin
     Parent := OptPage.Surface;
     Left := ScaleX(14); Top := Y; Width := OptPage.SurfaceWidth - ScaleX(14); Height := HH;
@@ -365,7 +367,8 @@ begin
   end;
   Y := Y + ScaleY(19);
 
-  with TNewStaticText.Create(OptPage) do
+  LblHardenHint := TNewStaticText.Create(OptPage);
+  with LblHardenHint do
   begin
     Parent := OptPage.Surface;
     Left := ScaleX(14); Top := Y; Width := OptPage.SurfaceWidth - ScaleX(14); Height := ScaleY(28);
@@ -382,33 +385,76 @@ begin
   end;
 end;
 
+procedure EnsureProbe;
+begin
+  if ProbeDone then Exit;
+  RunProbe;
+end;
+
+{ 探测完成后填页面文案与勾选状态：窗口先用中性文案显示，避免启动时干等探测 }
+procedure RefreshOptPage;
+begin
+  LblSummary.Caption := '将安装 WebView2 ' + MyVer + '（29 个文件 / {#PayloadMB} MiB）；当前已装：' +
+    Pick(DetInstalled = '', '无', DetInstalled) +
+    Pick(DetEdge = 1, '；检测到原版 Edge，默认改为"只禁用"并保留 EdgeCore', '') +
+    Pick(RepairMode, '；上次安装未完整收尾，本次将补做封堵与旧版本清理', '');
+  if DetRunning > 0 then
+    LblRunning.Caption := '正在使用 WebView2 的程序：' + DetHosts + '（' + IntToStr(DetRunning) + ' 个进程）'
+  else
+    LblRunning.Caption := '未检测到正在使用 WebView2 的程序';
+  ChkClose.Visible := DetRunning > 0;
+  ChkClose.Checked := DetRunning > 0;
+  ChkEdgeCore.Checked := (EffectiveEdgeCore = 'auto') and (DetEdgeCore = 1);
+  ChkEdgeCore.Enabled := (DetEdgeCore = 1) and (DetEdge = 0);
+  if DetEdge = 1 then
+    LblEdgeCoreHint.Caption := '检测到原版 Edge（' + DetEdgeVer + '），EdgeCore 保留不动'
+  else if DetEdgeCore = 1 then
+    LblEdgeCoreHint.Caption := '删除系统 Edge 遗留的 EdgeCore 目录'
+  else
+    LblEdgeCoreHint.Caption := '这台电脑上没有 EdgeCore 文件夹，不用删';
+  ChkBlockEdge.Checked := ParamBool('BLOCKEDGE', DetLastBlockEdge <> 0);
+  ChkHarden.Checked := ParamBool('HARDEN', EffectiveHarden);
+end;
+
 procedure InitializeWizard;
 begin
-  RunProbe;
   CreateOptPage;
-  { 只有"同版本 且 上次完整收尾（last-options 里记的就是这个版本）"才算真的已是最新；
-    上次若半途失败（封堵/清理没执行），这里放行，走维护流程补做。 }
-  UpToDateOnly := (DetInstalled = MyVer) and (DetLastVersion = MyVer) and (not ParamBool('FORCE', False));
-  RepairMode := (DetInstalled = MyVer) and (DetLastVersion <> MyVer);
-  if UpToDateOnly then
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (OptPage <> nil) and (CurPageID = OptPage.ID) then
   begin
-    if WizardSilent then
-    begin
-      WriteResultKV('up-to-date', 'same-version');
-      Abort;
-    end;
+    EnsureProbe;
+    { 只有"同版本 且 上次完整收尾"才算已是最新；上次半途失败就走维护流程 }
+    UpToDateOnly := (DetInstalled = MyVer) and (DetLastVersion = MyVer) and (not ParamBool('FORCE', False));
+    RepairMode := (DetInstalled = MyVer) and (DetLastVersion <> MyVer);
+    RefreshOptPage;
   end;
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
-  if UpToDateOnly and (CurPageID = wpWelcome) then
+  if CurPageID = wpWelcome then
   begin
-    MsgBox('已经安装 WebView2 ' + MyVer + '（与本次相同），无需重复安装。' + #13#10#13#10 +
-           '如需覆盖安装，请以 /FORCE 启动安装程序。', mbInformation, MB_OK);
-    Result := False;
-    Exit;
+    EnsureProbe;
+    UpToDateOnly := (DetInstalled = MyVer) and (DetLastVersion = MyVer) and (not ParamBool('FORCE', False));
+    RepairMode := (DetInstalled = MyVer) and (DetLastVersion <> MyVer);
+    if UpToDateOnly then
+    begin
+      if WizardSilent then
+      begin
+        WriteResultKV('up-to-date', 'same-version');
+        Abort;
+      end;
+      MsgBox('已经安装 WebView2 ' + MyVer + '（与本次相同），无需重复安装。' + #13#10#13#10 +
+             '如需覆盖安装，请以 /FORCE 启动安装程序。', mbInformation, MB_OK);
+      Result := False;
+      Exit;
+    end;
+    if RepairMode then
+      MsgBox('检测到上次安装未完整收尾（封堵或旧版本清理没做完），本次将补做。', mbInformation, MB_OK);
   end;
   if (OptPage <> nil) and (CurPageID = OptPage.ID) then
   begin
@@ -451,11 +497,16 @@ begin
     + ' -SimpleOut "' + ExpandConstant('{tmp}\wv2install.ini') + '"'
     + ' -Quiet';
 
-  if ((ChkBlockEdge <> nil) and ChkBlockEdge.Checked) or ParamBool('BLOCKEDGE', False) then
-    Result := Result + ' -BlockEdge';
-
-  if ((ChkHarden <> nil) and ChkHarden.Checked) or ParamBool('HARDEN', False) then
-    Result := Result + ' -Harden';
+  if WizardSilent then
+  begin
+    if ParamBool('BLOCKEDGE', True) then Result := Result + ' -BlockEdge';
+    if ParamBool('HARDEN', EffectiveHarden) then Result := Result + ' -Harden';
+  end
+  else
+  begin
+    if (ChkBlockEdge <> nil) and ChkBlockEdge.Checked then Result := Result + ' -BlockEdge';
+    if (ChkHarden <> nil) and ChkHarden.Checked then Result := Result + ' -Harden';
+  end;
 
   if ParamBool('NOPROGRAMDATA', False) then
     Result := Result + ' -NoProgramData';
@@ -480,6 +531,22 @@ var
   Code: Integer;
   Params, Status, Reason, ResultPath: String;
 begin
+  { 静默模式不会走 NextButtonClick，这里补一次探测与"已是最新"判断（在复制文件之前） }
+  if CurStep = ssInstall then
+  begin
+    EnsureProbe;
+    if WizardSilent then
+    begin
+      UpToDateOnly := (DetInstalled = MyVer) and (DetLastVersion = MyVer) and (not ParamBool('FORCE', False));
+      RepairMode := (DetInstalled = MyVer) and (DetLastVersion <> MyVer);
+      if UpToDateOnly then
+      begin
+        WriteResultKV('up-to-date', 'same-version');
+        Abort;
+      end;
+    end;
+  end;
+
   if CurStep <> ssPostInstall then Exit;
 
   Params := BuildInstallParams;

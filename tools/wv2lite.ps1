@@ -79,6 +79,12 @@ if (-not $libDir) { throw "找不到 lib 目录（查找过：$($candidates -joi
 $logPath = Join-Path $script:Wv2StateDir ('logs\wv2lite-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
 Initialize-Wv2Log -Path $logPath
 
+function Has-Prop {
+    param($Object, [string]$Name)
+    if ($null -eq $Object) { return $false }
+    return [bool]($Object.PSObject.Properties[$Name])
+}
+
 function Write-SimpleOut {
     param([string]$Path, [hashtable]$Pairs)
     if (-not $Path) { return }
@@ -91,7 +97,7 @@ function Write-SimpleOut {
     }
     $dir = Split-Path -Parent $Path
     if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-    [IO.File]::WriteAllText($Path, (($lines -join "`r`n") + "`r`n"), (New-Object System.Text.ASCIIEncoding))
+    [IO.File]::WriteAllText($Path, (($lines -join "`r`n") + "`r`n"), (New-Object System.Text.UTF8Encoding(False)))
 }
 function Write-ResultAndExit {
     param($ResultObject, [int]$Code)
@@ -257,11 +263,11 @@ try {
                         schemaVersion = 1
                         createdAt     = (Get-Date).ToString('o')
                         version       = $Version
-                        services      = @($opt.undo | Where-Object { $_.name })
-                        tasks         = @($opt.undo | Where-Object { $_.path -and $_.name -and -not $_.view })
-                        policies      = @($opt.undo | Where-Object { $_.view -and $_.name })
-                        dirs          = @($opt.undo | Where-Object { $_.path -and -not $_.name })
-                        regvalues     = @($opt.undo | Where-Object { $_.key })
+                        services      = @($opt.undo | Where-Object { (Has-Prop $_ 'name') -and -not (Has-Prop $_ 'view') -and -not (Has-Prop $_ 'path') })
+                        tasks         = @($opt.undo | Where-Object { (Has-Prop $_ 'path') -and (Has-Prop $_ 'name') -and -not (Has-Prop $_ 'view') })
+                        policies      = @($opt.undo | Where-Object { (Has-Prop $_ 'view') -and (Has-Prop $_ 'name') })
+                        dirs          = @($opt.undo | Where-Object { (Has-Prop $_ 'path') -and -not (Has-Prop $_ 'name') })
+                        regvalues     = @($opt.undo | Where-Object { Has-Prop $_ 'key' })
                     })
                     $obj.undoPath = $undoPath
                     Write-Wv2Log ("撤销记录：{0}" -f $undoPath) 'ok'
@@ -330,11 +336,11 @@ try {
                 Write-Wv2Json -Path $up -Object ([pscustomobject]@{
                     schemaVersion = 1
                     createdAt     = (Get-Date).ToString('o')
-                    services      = @($opt.undo | Where-Object { $_.name })
-                    tasks         = @($opt.undo | Where-Object { $_.path -and $_.name -and -not $_.view })
-                    policies      = @($opt.undo | Where-Object { $_.view -and $_.name })
-                    dirs          = @($opt.undo | Where-Object { $_.path -and -not $_.name })
-                    regvalues     = @($opt.undo | Where-Object { $_.key })
+                    services      = @($opt.undo | Where-Object { (Has-Prop $_ 'name') -and -not (Has-Prop $_ 'view') -and -not (Has-Prop $_ 'path') })
+                    tasks         = @($opt.undo | Where-Object { (Has-Prop $_ 'path') -and (Has-Prop $_ 'name') -and -not (Has-Prop $_ 'view') })
+                    policies      = @($opt.undo | Where-Object { (Has-Prop $_ 'view') -and (Has-Prop $_ 'name') })
+                    dirs          = @($opt.undo | Where-Object { (Has-Prop $_ 'path') -and -not (Has-Prop $_ 'name') })
+                    regvalues     = @($opt.undo | Where-Object { Has-Prop $_ 'key' })
                 })
                 $obj.undoPath = $up
             }

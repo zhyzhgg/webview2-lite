@@ -156,7 +156,19 @@ function Remove-Wv2OldVersions {
             [void]$removed.Add($d.Name)
             Write-Wv2Log ("已清理旧版本目录：$($d.Name)") 'ok'
         } catch {
-            Write-Wv2Log ("清理旧版本失败 $($d.Name)：$($_.Exception.Message)") 'warn'
+            # 常见两种：文件仍被占用（重启后可删）、或属性/ACL 挡住（清只读 + 夺所有权再试一次）
+            Write-Wv2Log ("首次删除失败（$($_.Exception.Message)），清只读/夺所有权后重试…") 'warn'
+            try {
+                & takeown.exe /f $d.FullName /r /d y *> $null
+                & icacls.exe $d.FullName /grant '*S-1-5-32-544:F' /t *> $null
+                Get-ChildItem -LiteralPath $d.FullName -Recurse -Force -ErrorAction SilentlyContinue |
+                    ForEach-Object { try { $_.Attributes = 'Normal' } catch { } }
+                Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction Stop
+                [void]$removed.Add($d.Name)
+                Write-Wv2Log ("重试后已清理旧版本目录：$($d.Name)") 'ok'
+            } catch {
+                Write-Wv2Log ("旧版本目录仍无法删除：$($d.Name)（多为文件被占用，关闭相关程序或重启后再跑一次）") 'warn'
+            }
         }
     }
     return @($removed)
