@@ -171,6 +171,30 @@ Test-Case 'A11 相对路径：8.3 短名根下也要给对（CI 上踩过 x64\ �
     }
 }
 
+Test-Case 'A13 已装布局下也能找到保留清单（litesetup\lib + litesetup\profiles）' {
+    # 安装器把 libs 铺到 {app}\litesetup\lib、清单铺到 {app}\litesetup\profiles；
+    # 之前只认仓库布局，导致装完后"自动联动"第一步就报"找不到保留清单"
+    $t = Join-Path $env:TEMP ('wv2layout-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
+    try {
+        New-Item -ItemType Directory -Force -Path (Join-Path $t 'litesetup\lib'), (Join-Path $t 'litesetup\profiles') | Out-Null
+        Copy-Item (Join-Path $repoRoot 'build\lib\Common.ps1') (Join-Path $t 'litesetup\lib\Common.ps1') -Force
+        Copy-Item (Join-Path $repoRoot 'build\profiles\lite.json') (Join-Path $t 'litesetup\profiles\lite.json') -Force
+
+        $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $script = @"
+. '$t\litesetup\lib\Common.ps1'
+`$p = Get-Wv2Profile -Version '158.0.4370.45'
+'COUNT=' + `$p.files.Count
+"@
+        $out = & $ps51 -NoProfile -ExecutionPolicy Bypass -Command $script 2>&1
+        $line = @($out | Where-Object { $_ -like 'COUNT=*' })
+        Assert-True ($line.Count -eq 1) ('应能读到清单；实际输出：' + (($out | Select-Object -Last 4) -join ' / '))
+        Assert-Equal 'COUNT=29' $line[0] '清单应有 29 条'
+    } finally {
+        Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Test-Case 'A12 CLI 在 Windows PowerShell 5.1 下能真正跑起来（端到端冒烟：Status）' {
     $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     if (-not (Test-Path -LiteralPath $ps51)) { throw '找不到 Windows PowerShell 5.1' }

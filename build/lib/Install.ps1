@@ -144,6 +144,28 @@ function Remove-Wv2PerUserLeftovers {
     return @($done)
 }
 
+function Set-Wv2LastEdgeRoot {
+    <#
+      .SYNOPSIS
+        只更新 last-options.ini 里的 edgeroot（联动成功后记住，下次自动定位即时可用）。
+    #>
+    param([Parameter(Mandatory)][string]$EdgeRoot)
+    $path = Join-Path $script:Wv2StateDir 'last-options.ini'
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    try {
+        $lines = @(Get-Content -LiteralPath $path -ErrorAction Stop)
+        $out = New-Object System.Collections.ArrayList
+        $done = $false
+        foreach ($line in $lines) {
+            if ($line -match '^\s*edgeroot\s*=') { [void]$out.Add('edgeroot=' + $EdgeRoot); $done = $true }
+            else { [void]$out.Add($line) }
+        }
+        if (-not $done) { [void]$out.Add('edgeroot=' + $EdgeRoot) }
+        [IO.File]::WriteAllText($path, (($out -join "`r`n") + "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
+        Write-Wv2Log ("已记住便携 Edge 路径：{0}" -f $EdgeRoot)
+    } catch { Write-Wv2Log ("记住 Edge 路径失败：{0}" -f $_.Exception.Message) 'warn' }
+}
+
 function Write-Wv2LastOptions {
     <#
       .SYNOPSIS

@@ -131,7 +131,19 @@ function Complete-Wv2Result {
 # ---------- 档案（保留清单） ----------
 function Get-Wv2Profile {
     param([string]$ProfilePath, [Parameter(Mandatory)][string]$Version)
-    if (-not $ProfilePath) { $ProfilePath = Join-Path (Get-Wv2RepoRoot) 'build\profiles\lite.json' }
+    if (-not $ProfilePath) {
+        # 仓库布局：<repo>\build\profiles\lite.json
+        # 已装布局：<app>\litesetup\lib\..\profiles\lite.json（安装器就是这么铺的）
+        $cands = @(
+            (Join-Path (Get-Wv2RepoRoot) 'build\profiles\lite.json'),
+            (Join-Path $PSScriptRoot '..\profiles\lite.json'),
+            (Join-Path $PSScriptRoot 'lite.json')
+        )
+        foreach ($c in $cands) {
+            if (Test-Path -LiteralPath $c) { $ProfilePath = [IO.Path]::GetFullPath($c); break }
+        }
+        if (-not $ProfilePath) { $ProfilePath = $cands[0] }
+    }
     if (-not (Test-Path -LiteralPath $ProfilePath)) { throw "找不到保留清单：$ProfilePath" }
     $p = Read-Wv2Json -Path $ProfilePath
     $p | Add-Member -NotePropertyName version -NotePropertyValue $Version -Force

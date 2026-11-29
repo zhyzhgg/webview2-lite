@@ -569,6 +569,7 @@ try {
             }
             $obj.status = 'ok'
             Write-Wv2Log ("联动完成：{0}（链接 {1} / 实拷 {2}）" -f $Version, @($lr.linked).Count, @($lr.copied).Count) 'ok'
+            if ($EdgeRoot) { Set-Wv2LastEdgeRoot -EdgeRoot $EdgeRoot }
             if (-not $SkipRegistry) {
                 $removed = @(Remove-Wv2OldVersions -InstallRoot (Split-Path -Parent $obj.installedPath) -KeepOld $KeepOld)
                 $obj | Add-Member -NotePropertyName removedVersions -NotePropertyValue @($removed) -Force
