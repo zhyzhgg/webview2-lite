@@ -116,6 +116,19 @@ Test-Case 'A6 安装流程：清按用户残留、记住上次选项' {
     Assert-True ($cli -match 'Write-Wv2LastOptions') '安装成功后写入 last-options'
 }
 
+Test-Case 'A7 安装器界面为中文（自带社区译文，非英文默认）' {
+    $iss = Get-Content -LiteralPath (Join-Path $repoRoot 'build\installer\webview2-lite.iss') -Raw
+    Assert-True ($iss -match '(?m)^\[Languages\]') '应有 [Languages] 段'
+    Assert-True ($iss -match 'ChineseSimplified\.isl') '应引用中文译文'
+    Assert-True ($iss -match 'MessagesFile:\s*"\{#RepoRoot\}[^"]*ChineseSimplified\.isl"') 'MessagesFile 必须指向自带中文译文（注释里提到 Default.isl 不算）'
+    $isl = Join-Path $repoRoot 'build\installer\lang\ChineseSimplified.isl'
+    Assert-True (Test-Path -LiteralPath $isl) '中文译文文件应在仓库里（CI 也要能编）'
+    $text = Get-Content -LiteralPath $isl -Raw -Encoding UTF8
+    Assert-True ($text -match 'LanguageName=.*简体中文') 'LanguageName 应为简体中文'
+    $keys = @([regex]::Matches($text, '(?m)^([A-Za-z][A-Za-z0-9_]*)\s*=') | ForEach-Object { $_.Groups[1].Value })
+    Assert-True ($keys.Count -ge 250) ("译文条目应≥250（实际 {0}）" -f $keys.Count)
+}
+
 Write-Host "`n=== B 构造级（假包，不碰真机） ===" -ForegroundColor Cyan
 
 $fixtureRoot = Join-Path $env:TEMP ('wv2-fixture-' + [guid]::NewGuid().ToString('n'))

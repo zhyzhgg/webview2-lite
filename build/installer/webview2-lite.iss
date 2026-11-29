@@ -46,6 +46,11 @@ SetupLogging=yes
 AllowNoIcons=yes
 UsedUserAreasWarning=no
 
+[Languages]
+; 中文界面。译文取自 Inno Setup 官方仓库的社区版本（键数 296/296 与 Default.isl 完全一致，不会回落英文）。
+; 想改回英文：把它换成 "compiler:Default.isl" 即可。
+Name: "cn"; MessagesFile: "{#RepoRoot}\build\installer\lang\ChineseSimplified.isl"
+
 [Files]
 Source: "{#PayloadDir}\*"; DestDir: "{app}\Application\{#MyVersion}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#RepoRoot}\tools\wv2lite.ps1"; DestDir: "{app}\litesetup"; Flags: ignoreversion
@@ -488,6 +493,7 @@ begin
     RaiseException('webview2-lite 安装步骤失败：' + Status);
   end;
 end;
+
 
 
 

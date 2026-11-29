@@ -108,9 +108,15 @@ tests/run-tests.ps1          A 静态 / B 构造级 / C 真实比对
 docs/                        复刻证据、集成契约、决策记录
 ```
 
+## 界面语言
+
+安装器与卸载器**默认中文**：界面文案来自 Inno Setup 官方仓库的社区译文
+（`build/installer/lang/ChineseSimplified.isl`，键数与 `Default.isl` 一致，296/296，不会出现英文回落的条目）。
+想换回英文：把 `.iss` 里 `[Languages]` 的 `MessagesFile` 改回 `compiler:Default.isl` 重新编译即可。
+
 ## 自动构建：什么时候构建、版本从哪来
 
-**触发**：`release.yml` 只有两个入口 —— 定时（`cron: '0 1 * * *'`，即每天北京时间 09:00）和手动 `workflow_dispatch`。
+**触发**：`release.yml` 现在**只保留手动**（`workflow_dispatch`）——日常跟版由 Edge 便携面板负责（它在更新 Edge 时顺手部署 WebView2），这里只在"要给别的机器一个离线安装包"时才跑。原先的每日 cron 留在注释里，取消注释即可恢复。
 GitHub 收不到微软的推送，所以不存在"微软一发版就立刻构建"，只能是**轮询**。
 
 **版本信息来源**（每天那一次轮询跑的链路）：
@@ -146,4 +152,6 @@ GitHub 收不到微软的推送，所以不存在"微软一发版就立刻构建
 ## 许可
 
 代码 MIT。**发布物里的运行时文件是微软的**（与官方 Edge 载荷逐字节一致），本项目只是把它们重新组织成 WebView2 的目录形态。请自行评估二次分发风险。
+
+
 
