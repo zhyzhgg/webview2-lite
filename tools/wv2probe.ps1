@@ -58,7 +58,7 @@ try {
     $svcParts = @()
     foreach ($n in 'edgeupdate', 'edgeupdatem') {
         $svcKey = "HKLM:\SYSTEM\CurrentControlSet\Services\" + $n
-        if (-not (Test-Path -LiteralPath $svcKey)) { $svcParts += "$n`:`:missing"; continue }
+        if (-not (Test-Path -LiteralPath $svcKey)) { $svcParts += ($n + ':missing'); continue }
         $start = (Get-ItemProperty -LiteralPath $svcKey -Name Start -ErrorAction SilentlyContinue).Start
         $txt = switch ($start) { 0 { 'Boot' } 1 { 'System' } 2 { 'Automatic' } 3 { 'Manual' } 4 { 'Disabled' } default { "Start=$start" } }
         $svcParts += "$n`:$txt"
