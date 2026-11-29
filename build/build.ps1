@@ -162,16 +162,25 @@ function Invoke-Build {
     if ($RepoSlug) {
         $url = ('https://github.com/{0}/releases/download/v{1}/{2}' -f $RepoSlug, $Ver, $setup.Name)
     }
+    # 从构建报告取实际值（别写死 29 / 固定字节数：换版本后大小会变）
+    $repPath = Join-Path $StageRoot 'build-report.json'
+    $fileCount = 29
+    $installedBytes = [long]0
+    if (Test-Path -LiteralPath $repPath) {
+        $rep = Read-Wv2Json -Path $repPath
+        $fileCount = [int]$rep.fileCount
+        $installedBytes = [long]$rep.totalBytes
+    }
     $latest = [pscustomobject]@{
-        schemaVersion = 1
-        version       = $Ver
-        arch          = 'x64'
-        url           = $url
-        size          = [long]$setup.Length
-        sha256        = $sha
-        fileCount     = 29
-        installedBytes = 545849792
-        publishedAt   = (Get-Date).ToString('o')
+        schemaVersion  = 1
+        version        = $Ver
+        arch           = 'x64'
+        url            = $url
+        size           = [long]$setup.Length
+        sha256         = $sha
+        fileCount      = $fileCount
+        installedBytes = $installedBytes
+        publishedAt    = (Get-Date).ToString('o')
     }
     Write-Wv2Json -Path (Join-Path $OutDir 'latest.json') -Object $latest
     [IO.File]::WriteAllText((Join-Path $OutDir 'SHA256SUMS.txt'), ("{0}  {1}`n" -f $sha, $setup.Name),
@@ -235,4 +244,6 @@ try {
     if ($_.ScriptStackTrace) { Write-Wv2Log ('位置：' + $_.ScriptStackTrace) 'err' }
     exit 2
 }
+
+
 
