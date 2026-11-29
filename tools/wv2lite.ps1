@@ -125,24 +125,33 @@ try {
             Write-Wv2Log ("已装版本目录：{0}" -f (($st.versions | ForEach-Object { '{0}({1})' -f $_.name, (Format-Wv2Size $_.bytes) }) -join ', '))
             Write-Wv2Log ("运行中 WebView2 进程：{0}" -f $st.runningTotal)
             foreach ($r in $st.running) { Write-Wv2Log ("  - {0} × {1}" -f $r.host, $r.count) }
-            Write-Wv2Log ("封堵状态：{0}" -f $(if ($st.optimize.optimized) { '全部达标' } else { '待办 ' + $st.optimize.pending.Count + ' 条' })) $(if ($st.optimize.optimized) { 'ok' } else { 'warn' })
-            foreach ($p in $st.optimize.pending) { Write-Wv2Log ("  - " + $p) 'warn' }
+            # 分三组报，别把"没做"和"没法判定"混成一个数字
+            Write-Wv2Log ("WebView2 冻结（主目标）：{0}" -f $(if ($st.optimize.optimized) { '达标' } else { '待办 ' + $st.optimize.pending.Count + ' 条' })) $(if ($st.optimize.optimized) { 'ok' } else { 'warn' })
+            foreach ($p in $st.optimize.pending) { Write-Wv2Log ("  ! " + $p) 'warn' }
+            Write-Wv2Log ("阻止 Edge 装回（可选）：{0}" -f $(if ($st.optimize.edgeBlocked) { '达标' } else { '待办 ' + $st.optimize.pendingExtra.Count + ' 条' }))
+            foreach ($p in $st.optimize.pendingExtra) { Write-Wv2Log ("  - " + $p) }
+            if ($st.optimize.unknown.Count -gt 0) {
+                Write-Wv2Log ("需提权才能判定：{0} 项" -f $st.optimize.unknown.Count)
+                foreach ($p in $st.optimize.unknown) { Write-Wv2Log ("  ? " + $p) }
+            }
             $obj = New-Wv2Result -Action 'status'
             $obj.status = 'ok'
             $obj | Add-Member -NotePropertyName state -NotePropertyValue $st -Force
             $svcText = (($st.optimize.services | ForEach-Object { $_.name + ':' + $_.startType }) -join ',')
             Write-SimpleOut -Path $SimpleOut -Pairs @{
-                registered   = $(if ($st.registered) { $st.registered.version } else { '' })
-                location     = $(if ($st.registered) { $st.registered.location } else { '' })
-                versions     = (($st.versions | ForEach-Object { $_.name }) -join ',')
-                running      = $st.runningTotal
-                hosts        = (($st.running | ForEach-Object { $_.host + '(' + $_.count + ')' }) -join ';')
-                services     = $svcText
-                tasks        = $st.optimize.tasks.Count
-                edgecore     = $(if ($st.optimize.edgeCore.exists) { 1 } else { 0 })
-                optimized    = $(if ($st.optimize.optimized) { 1 } else { 0 })
-                pending      = $st.optimize.pending.Count
-                harden_dirs  = (($st.optimize.dirs | Where-Object { $_.hardened -eq $true } | ForEach-Object { $_.path }) -join ';')
+                registered     = $(if ($st.registered) { $st.registered.version } else { '' })
+                location       = $(if ($st.registered) { $st.registered.location } else { '' })
+                versions       = (($st.versions | ForEach-Object { $_.name }) -join ',')
+                running        = $st.runningTotal
+                hosts          = (($st.running | ForEach-Object { $_.host + '(' + $_.count + ')' }) -join ';')
+                services       = $svcText
+                tasks          = $st.optimize.tasks.Count
+                edgecore       = $(if ($st.optimize.edgeCore.exists) { 1 } else { 0 })
+                optimized      = $(if ($st.optimize.optimized) { 1 } else { 0 })
+                pending_frozen = $st.optimize.pending.Count
+                pending_edge   = $st.optimize.pendingExtra.Count
+                unknown        = $st.optimize.unknown.Count
+                harden_dirs    = (($st.optimize.dirs | Where-Object { $_.hardened -eq $true } | ForEach-Object { $_.path }) -join ';')
             }
             Write-ResultAndExit -ResultObject $obj -Code 0
         }

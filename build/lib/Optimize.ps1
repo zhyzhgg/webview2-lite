@@ -183,28 +183,53 @@ function Get-Wv2OptimizeState {
     $k = Open-Wv2RegKey -View '32' -Key 'SOFTWARE\Microsoft\EdgeUpdate'
     if ($k) { try { $blockVal = $k.GetValue('DoNotUpdateToEdgeWithChromium', $null) } finally { $k.Close() } }
 
-    $pending = New-Object System.Collections.ArrayList
-    foreach ($s in $services) { if ($s.exists -and $s.startType -ne 'Disabled') { [void]$pending.Add("服务 $($s.name) 仍为 $($s.startType)") } }
-    if ($tasks.Count -gt 0) { [void]$pending.Add("仍有 $($tasks.Count) 个 EdgeUpdate 计划任务") }
+    # 两组目标分开算：
+    #   frozen  = 「把 WebView2 冻在已装版本、不让更新器覆盖」——这是本项目的主目标
+    #   edge    = 「顺手把 Edge 也拦在外面」——另一个目标，Edge 已卸载时不必须
+    #   unknown = 非提权读不到 ACL 的目录：既不能算达标，也不能算未做
+    $pendingFrozen = New-Object System.Collections.ArrayList
+    $pendingEdge = New-Object System.Collections.ArrayList
+    $unknown = New-Object System.Collections.ArrayList
+
+    foreach ($s in $services) {
+        if ($s.exists -and $s.startType -ne 'Disabled') { [void]$pendingFrozen.Add("服务 $($s.name) 仍为 $($s.startType)") }
+    }
+    if ($tasks.Count -gt 0) { [void]$pendingFrozen.Add("仍有 $($tasks.Count) 个 EdgeUpdate 计划任务") }
+
     foreach ($d in $dirs) {
         if ($d.hardened -eq $true) { continue }
-        $why = if ($null -eq $d.hardened) { 'ACL 不可读（需管理员身份复核）' } elseif (-not $d.exists) { '目录不存在' } else { '未硬化' }
-        [void]$pending.Add(("目录 {0} —— {1}" -f $d.path, $why))
-    }
-    foreach ($p in $policies) {
-        $vt = if ($null -eq $p.value) { '未设置' } else { [string]$p.value }
-        if ($p.value -ne 0) { [void]$pending.Add(("策略 {0} 视图 {1} = {2}" -f $p.name, $p.view, $vt)) }
+        if ($null -eq $d.hardened) {
+            [void]$unknown.Add(("目录 {0} —— ACL 不可读（需提权复核）" -f $d.path))
+            continue
+        }
+        $why = if (-not $d.exists) { '目录不存在（更新器可自行重建，故需占位 + 封堵）' } else { '目录存在但未封堵' }
+        [void]$pendingFrozen.Add(("目录 {0} —— {1}" -f $d.path, $why))
     }
 
+    foreach ($p in $policies) {
+        if ($p.value -eq 0) { continue }
+        $vt = if ($null -eq $p.value) { '未设置' } else { [string]$p.value }
+        $msg = "策略 {0} 视图 {1} = {2}" -f $p.name, $p.view, $vt
+        if ($p.name -like ('*' + $script:Wv2EdgeGuid)) { [void]$pendingEdge.Add($msg) }
+        else { [void]$pendingFrozen.Add($msg) }
+    }
+
+    $edgeCoreExists = Test-Path -LiteralPath $edgeCore
+    if ($edgeCoreExists) { [void]$pendingEdge.Add("EdgeCore 目录仍存在：$edgeCore") }
+    if ($null -eq $blockVal -or [int]$blockVal -ne 1) { [void]$pendingEdge.Add('DoNotUpdateToEdgeWithChromium 未设为 1') }
+
     return [pscustomobject]@{
-        services     = @($services)
-        tasks        = @($tasks)
-        policies     = @($policies)
-        dirs         = @($dirs)
-        edgeCore     = [pscustomobject]@{ path = $edgeCore; exists = (Test-Path -LiteralPath $edgeCore) }
-        blockEdge    = [pscustomobject]@{ doNotUpdateToEdgeWithChromium = $blockVal }
-        pending      = @($pending)
-        optimized    = ($pending.Count -eq 0)
+        services      = @($services)
+        tasks         = @($tasks)
+        policies      = @($policies)
+        dirs          = @($dirs)
+        edgeCore      = [pscustomobject]@{ path = $edgeCore; exists = $edgeCoreExists }
+        blockEdge     = [pscustomobject]@{ doNotUpdateToEdgeWithChromium = $blockVal }
+        pending       = @($pendingFrozen)      # 冻结组（主目标）
+        pendingExtra  = @($pendingEdge)        # 阻止 Edge 装回（可选目标）
+        unknown       = @($unknown)            # 需提权才能判定
+        optimized     = ($pendingFrozen.Count -eq 0)
+        edgeBlocked   = ($pendingEdge.Count -eq 0)
     }
 }
 
@@ -389,10 +414,18 @@ function Invoke-Wv2Optimize {
     if (-not $WhatIf) {
         $state = Get-Wv2OptimizeState
         $changes.verified = $state.optimized
-        if ($state.optimized) { Write-Wv2Log '封堵验证：全部达标' 'ok' }
+        if ($state.optimized) { Write-Wv2Log '封堵验证（WebView2 冻结组）：达标' 'ok' }
         else {
-            Write-Wv2Log ('封堵验证：仍有未达标项 ' + $state.pending.Count + ' 条') 'warn'
+            Write-Wv2Log ('封堵验证（WebView2 冻结组）：仍有 ' + $state.pending.Count + ' 条未达标') 'warn'
             $state.pending | ForEach-Object { Write-Wv2Log ("  - " + $_) 'warn' }
+        }
+        if (-not $state.edgeBlocked) {
+            Write-Wv2Log ('阻止 Edge 装回（可选组）仍有 ' + $state.pendingExtra.Count + ' 条') 'warn'
+            $state.pendingExtra | ForEach-Object { Write-Wv2Log ("  - " + $_) 'warn' }
+        }
+        if ($state.unknown.Count -gt 0) {
+            Write-Wv2Log ('需提权才能判定 ' + $state.unknown.Count + ' 项') 'warn'
+            $state.unknown | ForEach-Object { Write-Wv2Log ("  ? " + $_) 'warn' }
         }
     }
 
