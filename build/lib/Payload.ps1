@@ -160,9 +160,9 @@ function Test-Wv2Payload {
     $problems = New-Object System.Collections.ArrayList
     $present = @{}
     if (-not (Test-Path -LiteralPath $Dir)) { throw "目录不存在：$Dir" }
-    foreach ($fi in Get-ChildItem -LiteralPath $Dir -Recurse -File) {
-        $rel = $fi.FullName.Substring($Dir.Length).TrimStart('\')
-        $present[$rel] = $fi
+    # 用 -Name 让 provider 直接给出相对路径：不能用字符串截取，根是 8.3 短名时长度对不上（CI 踩过）
+    foreach ($rel in @(Get-ChildItem -LiteralPath $Dir -Recurse -File -Name)) {
+        $present[$rel] = (Get-Item -LiteralPath (Join-Path $Dir $rel))
     }
     $strict = ($Profile.PSObject.Properties['referenceVersion'] -and $Profile.version -eq $Profile.referenceVersion)
     foreach ($f in $Profile.files) {
@@ -195,11 +195,11 @@ function Compare-Wv2PayloadWithInstall {
     )
     if (-not (Test-Path -LiteralPath $CompareDir)) { throw "对照目录不存在：$CompareDir" }
     $a = @{}; $b = @{}
-    foreach ($fi in Get-ChildItem -LiteralPath $Dir -Recurse -File) {
-        $a[$fi.FullName.Substring($Dir.Length).TrimStart('\')] = $fi.FullName
+    foreach ($rel in @(Get-ChildItem -LiteralPath $Dir -Recurse -File -Name)) {
+        $a[$rel] = (Join-Path $Dir $rel)
     }
-    foreach ($fi in Get-ChildItem -LiteralPath $CompareDir -Recurse -File) {
-        $b[$fi.FullName.Substring($CompareDir.Length).TrimStart('\')] = $fi.FullName
+    foreach ($rel in @(Get-ChildItem -LiteralPath $CompareDir -Recurse -File -Name)) {
+        $b[$rel] = (Join-Path $CompareDir $rel)
     }
     $same = 0; $diff = New-Object System.Collections.ArrayList; $onlyA = New-Object System.Collections.ArrayList; $onlyB = New-Object System.Collections.ArrayList
     foreach ($k in $b.Keys) {
@@ -218,4 +218,5 @@ function Compare-Wv2PayloadWithInstall {
         Identical   = ($diff.Count -eq 0 -and $onlyA.Count -eq 0 -and $onlyB.Count -eq 0)
     }
 }
+
 

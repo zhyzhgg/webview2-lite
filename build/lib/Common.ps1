@@ -149,3 +149,4 @@ function Format-Wv2Size {
     if ($Bytes -ge 1KB) { return ('{0:N1} KiB' -f ($Bytes / 1KB)) }
     return "$Bytes B"
 }
+

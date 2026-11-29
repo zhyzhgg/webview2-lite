@@ -150,6 +150,26 @@ Test-Case 'A10 每个 .ps1 必须是 UTF-8 BOM（否则 5.1 按 ANSI 读中文�
     }
 }
 
+Test-Case 'A11 相对路径：8.3 短名根下也要给对（CI 上踩过 x64\ 错位）' {
+    $dir = Join-Path $env:TEMP ('wv2short-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
+    $sub = Join-Path $dir 'sub'
+    New-Item -ItemType Directory -Force -Path $sub | Out-Null
+    $file = Join-Path $sub 'a.dll'
+    [IO.File]::WriteAllBytes($file, [byte[]](1..8))
+    try {
+        $rel = @(Get-ChildItem -LiteralPath $dir -Recurse -File -Name)
+        Assert-Equal 1 $rel.Count '应只列出一个文件'
+        Assert-Equal 'sub\a.dll' $rel[0] '相对路径应由 provider 给出'
+        $short = "$(& cmd.exe /c "for %I in (`"$dir`") do @echo %~sI" 2>$null | Select-Object -First 1)".Trim()
+        if ($short -and (Test-Path -LiteralPath $short) -and $short -ne $dir) {
+            $rel2 = @(Get-ChildItem -LiteralPath $short -Recurse -File -Name)
+            Assert-Equal 'sub\a.dll' $rel2[0] '短名根下相对路径仍应正确'
+        }
+    } finally {
+        Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Write-Host "`n=== B 构造级（假包，不碰真机） ===" -ForegroundColor Cyan
 
 $fixtureRoot = Join-Path $env:TEMP ('wv2-fixture-' + [guid]::NewGuid().ToString('n'))
