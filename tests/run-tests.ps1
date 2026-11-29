@@ -373,6 +373,49 @@ Test-Case 'B5 联动模式：27 个硬链接 + 2 个实拷，Edge 目录被移�
     }
 }
 
+Test-Case 'B11 安装器路径：fallback 就是已装目录时，也能改成硬链接' {
+    # 对应安装器行为：文件先由 Inno 铺好，然后 Link -FallbackDir <已装目录>
+    $root = Join-Path $env:TEMP ('wv2selfb-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
+    try {
+        $out = & (Join-Path $repoRoot 'tests\make-fixture.ps1') -Version $fixtureVer -OutDir (Join-Path $root 'fx')
+        $payload = @($out | Where-Object { Test-Path -LiteralPath $_ })[-1]
+        $profile = Get-Wv2Profile -Version $fixtureVer
+
+        $edgeVer = Join-Path $root ('Edge\' + $fixtureVer)
+        foreach ($f in ($profile.files | Where-Object { $_.linkMode -eq 'link' })) {
+            $ed = Join-Path $edgeVer $f.target
+            $edd = Split-Path -Parent $ed
+            if (-not (Test-Path -LiteralPath $edd)) { New-Item -ItemType Directory -Force -Path $edd | Out-Null }
+            Copy-Item -LiteralPath (Join-Path $payload $f.target) -Destination $ed -Force
+        }
+
+        # 已装目录 = 完整 29 个文件（模拟安装器刚铺完）
+        $instRoot = Join-Path $root 'WebView\Application'
+        $target = Join-Path $instRoot $fixtureVer
+        New-Item -ItemType Directory -Force -Path $target | Out-Null
+        foreach ($f in $profile.files) {
+            $d = Join-Path $target $f.target
+            $dd = Split-Path -Parent $d
+            if (-not (Test-Path -LiteralPath $dd)) { New-Item -ItemType Directory -Force -Path $dd | Out-Null }
+            Copy-Item -LiteralPath (Join-Path $payload $f.target) -Destination $d -Force
+        }
+
+        $resJson = Join-Path $root 'link.json'
+        & (Join-Path $repoRoot 'tools\wv2lite.ps1') -Action Link -Version $fixtureVer -EdgeRoot $root `
+            -FallbackDir $target -InstallRoot $instRoot -SkipRegistry -AllowRunning -Result $resJson -Quiet *> $null
+        Assert-Equal 0 $LASTEXITCODE 'fallback=已装目录时联动应成功'
+
+        $res = Read-Wv2Json -Path $resJson
+        Assert-Equal 'ok' $res.status 'status'
+        Assert-Equal 27 @($res.linked).Count '链接数'
+        Assert-Equal 2 @($res.copied).Count '实拷数（从原目录暂存后拷回）'
+        Assert-Equal 29 @(Get-ChildItem $target -Recurse -File).Count '文件数'
+        Assert-Equal 2 @(& fsutil.exe hardlink list (Join-Path $target 'msedge.dll') 2>&1 | Where-Object { $_ }).Count 'msedge.dll 应双路径'
+    } finally {
+        Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Test-Case 'B10 只给 -PayloadZip 也能联动（无需先下 187 MB 安装包）' {
     $root = Join-Path $env:TEMP ('wv2zipfb-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
     try {

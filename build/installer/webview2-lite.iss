@@ -72,8 +72,8 @@ const
 
 var
   OptPage: TWizardPage;
-  LblSummary, LblRunning, LblSvcHint, LblEdgeCoreHint, LblSvcHint2, LblBlockHint, LblHardenHint: TNewStaticText;
-  ChkClose, ChkEdgeCore, ChkBlockEdge, ChkHarden: TNewCheckBox;
+  LblSummary, LblRunning, LblSvcHint, LblEdgeCoreHint, LblBlockHint, LblHardenHint: TNewStaticText;
+  ChkClose, ChkEdgeCore, ChkBlockEdge, ChkHarden, ChkLink: TNewCheckBox;
   RdoDelete, RdoDisable, RdoKeep: TNewRadioButton;
   DetRunning, DetTasks, DetEdgeCore, DetHardened: Integer;
   DetEdge, DetLastHarden, DetLastEdgeCore, DetLastBlockEdge: Integer;
@@ -279,7 +279,7 @@ begin
   begin
     Parent := OptPage.Surface;
     Left := 0; Top := Y; Width := OptPage.SurfaceWidth; Height := LH;
-    Caption := 'Edge 更新服务和计划任务';
+    Caption := 'Edge 更新服务和计划任务（删除＝连 EdgeUpdate 目录一起清掉）';
     Font.Style := [fsBold];
   end;
   Y := Y + ScaleY(22);
@@ -304,15 +304,6 @@ begin
   end;
   Y := Y + ScaleY(21);
 
-  LblSvcHint2 := TNewStaticText.Create(OptPage);
-  with LblSvcHint2 do
-  begin
-    Parent := OptPage.Surface;
-    Left := ScaleX(14); Top := Y; Width := OptPage.SurfaceWidth - ScaleX(14); Height := HH;
-    Caption := '删除更新服务、计划任务和 EdgeUpdate 目录';
-    Font.Color := clGray;
-  end;
-  Y := Y + ScaleY(21);
 
   ChkEdgeCore := TNewCheckBox.Create(OptPage);
   with ChkEdgeCore do
@@ -377,6 +368,18 @@ begin
     WordWrap := True;
   end;
 
+  Y := Y + ScaleY(23);
+  ChkLink := TNewCheckBox.Create(OptPage);
+  with ChkLink do
+  begin
+    Parent := OptPage.Surface;
+    Left := 0; Top := Y; Width := OptPage.SurfaceWidth; Height := LH;
+    Caption := '检测到同版本便携 Edge 时改用硬链接（省约 515 MiB）';
+    Checked := True;
+    Enabled := (DetEdgeVer = MyVer);
+    Visible := (DetEdgeVer = MyVer);
+  end;
+
   case EffectiveOptMode of
     'disable': RdoDisable.Checked := True;
     'keep', 'none': RdoKeep.Checked := True;
@@ -414,6 +417,10 @@ begin
     LblEdgeCoreHint.Caption := '这台电脑上没有 EdgeCore 文件夹，不用删';
   ChkBlockEdge.Checked := ParamBool('BLOCKEDGE', DetLastBlockEdge <> 0);
   ChkHarden.Checked := ParamBool('HARDEN', EffectiveHarden);
+  { 只有探测到"同版本便携 Edge"时才提供联动选项 }
+  ChkLink.Visible := (DetEdgeVer = MyVer);
+  ChkLink.Enabled := (DetEdgeVer = MyVer);
+  ChkLink.Checked := (DetEdgeVer = MyVer);
 end;
 
 procedure InitializeWizard;
@@ -522,6 +529,18 @@ begin
       if ParamBool('CLOSE', False) then Result := Result + ' -Close';
       if ParamBool('FORCECLOSE', False) then Result := Result + ' -Close -ForceClose';
     end;
+  end;
+
+  { 联动：非静默看勾选，静默看 /LINK=off }
+  if WizardSilent then
+  begin
+    if Lowercase(Trim(Param('LINK', 'auto'))) = 'off' then Result := Result + ' -Link off'
+    else Result := Result + ' -Link auto';
+  end
+  else
+  begin
+    if (ChkLink <> nil) and ChkLink.Visible and ChkLink.Checked then Result := Result + ' -Link auto'
+    else Result := Result + ' -Link off';
   end;
 
   if ParamBool('ALLOWRUNNING', False) then Result := Result + ' -AllowRunning';

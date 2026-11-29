@@ -62,6 +62,43 @@ function Resolve-Wv2EdgeVersionDir {
     throw "找不到 Edge 版本目录：$EdgeRoot（期望 …\Edge\$Version\msedge.dll）"
 }
 
+function Resolve-Wv2EdgeRootAuto {
+    <#
+      .SYNOPSIS
+        自动找"含同版本 Edge 的便携包根"（即 <根>\Edge\<ver>\msedge.dll 或 <根>\<ver>\msedge.dll）。
+      .DESCRIPTION
+        先看上次记住的路径，再扫几个常见位置与各盘的顶层目录；找不到就返回 $null（调用方降级为完整副本）。
+    #>
+    param([Parameter(Mandatory)][string]$Version)
+    $cands = New-Object System.Collections.Generic.List[string]
+
+    $saved = Join-Path $script:Wv2StateDir 'last-options.ini'
+    if (Test-Path -LiteralPath $saved) {
+        foreach ($line in (Get-Content -LiteralPath $saved -ErrorAction SilentlyContinue)) {
+            if ($line -match '^\s*edgeroot\s*=\s*(.+)$') { $cands.Add($matches[1].Trim()); break }
+        }
+    }
+    foreach ($base in @($env:SystemDrive + '\Apps', $env:SystemDrive + '\App', $env:SystemDrive + '\Edge',
+                        $env:SystemDrive + '\Program Files\Edge_Portable', (Join-Path $env:USERPROFILE 'Apps'))) {
+        if ($base) { $cands.Add($base) }
+    }
+    foreach ($drive in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
+        foreach ($d in (Get-ChildItem -LiteralPath ($drive.Name + ':\') -Directory -ErrorAction SilentlyContinue |
+                        Select-Object -First 40)) { $cands.Add($d.FullName) }
+    }
+
+    foreach ($c in $cands) {
+        if ([string]::IsNullOrWhiteSpace($c)) { continue }
+        foreach ($probe in @((Join-Path (Join-Path $c 'Edge') $Version), (Join-Path $c $Version))) {
+            if (Test-Path -LiteralPath (Join-Path $probe 'msedge.dll')) {
+                Write-Wv2Log ("自动找到同版本便携 Edge：{0}" -f $c) 'ok'
+                return $c
+            }
+        }
+    }
+    return $null
+}
+
 function Expand-Wv2FallbackFromZip {
     <#
       .SYNOPSIS
@@ -184,7 +221,31 @@ function Install-Wv2LinkedRuntime {
         [pscustomobject]@{ rel = $f.target; mode = $f.linkMode; srcFile = $srcFile; hasSrc = $hasSrc; copySrc = $copySrc }
     }
 
-    $missing = @($plan | Where-Object { -not $_.hasSrc -and -not $_.copySrc })
+    # 允许把"目标目录自己"当 fallback（安装器场景：文件已铺好，再改成硬链接）：
+    # 目标目录马上要被删掉，先把要实拷的文件挪到临时目录，否则取不到。
+    $stagedFromTarget = $null
+    if ($FallbackDir -and ([IO.Path]::GetFullPath($FallbackDir).TrimEnd('\') -ieq $target.TrimEnd('\'))) {
+        $stagedFromTarget = Join-Path $env:TEMP ('wv2stage-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
+        New-Item -ItemType Directory -Force -Path $stagedFromTarget | Out-Null
+        foreach ($f in @($profile.files | Where-Object { $_.linkMode -eq 'copy' })) {
+            $srcFile = Join-Path $target $f.target
+            if (-not (Test-Path -LiteralPath $srcFile)) { continue }
+            $dst = Join-Path $stagedFromTarget $f.target
+            $dstDir = Split-Path -Parent $dst
+            if (-not (Test-Path -LiteralPath $dstDir)) { New-Item -ItemType Directory -Force -Path $dstDir | Out-Null }
+            Copy-Item -LiteralPath $srcFile -Destination $dst -Force
+        }
+        $FallbackDir = $stagedFromTarget
+        Write-Wv2Log '把待实拷的文件先挪到临时目录（fallback 就是目标目录本身）'
+        # 计划是暂存之前算的，copySrc 还指着即将被删的目标目录，这里改指向暂存目录
+        foreach ($p in $plan) {
+            if ($p.hasSrc) { continue }
+            $cand = Join-Path $stagedFromTarget $p.rel
+            if (Test-Path -LiteralPath $cand) { $p.copySrc = $cand }
+        }
+    }
+    try {
+        $missing = @($plan | Where-Object { -not $_.hasSrc -and -not $_.copySrc })
     if ($missing.Count -gt 0) {
         $result.missing = @($missing | ForEach-Object { $_.rel })
         $msg = '源目录缺 {0} 个文件且没有 fallback：{1}' -f $missing.Count, (($missing | ForEach-Object { $_.rel }) -join ', ')
@@ -224,5 +285,8 @@ function Install-Wv2LinkedRuntime {
     }
     $result.status = 'ok'
     return $result
+    } finally {
+        if ($stagedFromTarget) { Remove-Item -LiteralPath $stagedFromTarget -Recurse -Force -ErrorAction SilentlyContinue }
+    }
 }
 

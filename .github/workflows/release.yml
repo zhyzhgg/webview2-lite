@@ -9,15 +9,15 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '要构建的版本号，如 158.0.4370.45。一般留空 = 自动用最新版'
+        description: '版本号，如 158.0.4370.45；留空＝最新'
         type: string
         required: false
       zip_url:
-        description: '一般留空。只有"手上已有某个版本的 zip 下载链接、想拿它来构建"时才填，并在上面 version 里写清它对应的版本号（文件名里看不出，必须你填）'
+        description: '可选：zip 直链（须同时填 version）'
         type: string
         required: false
       force:
-        description: '同版本的 Release 已存在时，仍然重建并覆盖'
+        description: '同版本已存在也重建'
         type: boolean
         default: false
 

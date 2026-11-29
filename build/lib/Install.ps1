@@ -149,7 +149,7 @@ function Write-Wv2LastOptions {
       .SYNOPSIS
         记住这次选的优化项，下次安装时预选（作者 Edge-Lite 的做法）。
     #>
-    param([string]$Mode, [bool]$Harden, [string]$EdgeCore, [bool]$BlockEdge, [string]$Version)
+    param([string]$Mode, [bool]$Harden, [string]$EdgeCore, [bool]$BlockEdge, [string]$Version, [string]$EdgeRoot)
     $dir = $script:Wv2StateDir
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
     $lines = @(
@@ -159,6 +159,7 @@ function Write-Wv2LastOptions {
         ("edgecore=" + $EdgeCore)
         ("blockedge=" + $(if ($BlockEdge) { 1 } else { 0 }))
         ("version=" + $Version)
+        ("edgeroot=" + $(if ($EdgeRoot) { $EdgeRoot } else { '' }))
         ("savedAt=" + (Get-Date).ToString('o'))
     )
     [IO.File]::WriteAllText((Join-Path $dir 'last-options.ini'), (($lines -join "`r`n") + "`r`n"), (New-Object System.Text.ASCIIEncoding))
