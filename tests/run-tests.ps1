@@ -102,6 +102,18 @@ Test-Case 'A3 进程宿主链解析（合成父链，不起进程）' {
     Assert-Equal 'HostApp.exe' $o2.Name '传入非 msedgewebview2 的 PID 时原样返回它自己'
 }
 
+Test-Case 'A15 [Code] 里的 GetDateTimeString 参数类型正确（传空串会 Type Mismatch）' {
+    # 真机踩过：GetDateTimeString(format, DateSeparator, TimeSeparator) 后两个是 Char，
+    # 传 '' 会在运行时报 "Runtime error: Type Mismatch"，而编译期完全不报错。
+    $iss = Get-Content -LiteralPath (Join-Path $repoRoot 'build\installer\webview2-lite.iss') -Raw
+    $calls = [regex]::Matches($iss, "GetDateTimeString\(([^)]*)\)")
+    Assert-True ($calls.Count -gt 0) '至少有一处 GetDateTimeString 调用'
+    foreach ($m in $calls) {
+        $args = $m.Groups[1].Value
+        Assert-True ($args -notmatch ",\s*''\s*\)") ('分隔符不能传空串：' + $m.Value)
+    }
+}
+
 Test-Case 'A5 安装器脚本：注册"程序和功能"卸载项、兼容原版 /UPDATE 与 /EDGECORE 参数' {
     $iss = Get-Content -LiteralPath (Join-Path $repoRoot 'build\installer\webview2-lite.iss') -Raw
     Assert-True ($iss -match '(?m)^AppId=\{\{') 'AppId 固定（卸载项身份）'

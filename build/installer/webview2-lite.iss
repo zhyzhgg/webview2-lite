@@ -202,7 +202,7 @@ var
 begin
   Path := ExpandFileName(ExpandConstant('{commonappdata}')) + '\webview2-lite\logs\wizard-timing.log';
   ForceDirectories(ExtractFileDir(Path));
-  SaveStringToFile(Path, GetDateTimeString('hh:nn:ss', ':', '') + '  ' + Msg + #13#10, True);
+  SaveStringToFile(Path, GetDateTimeString('hh:nn:ss', '-', ':') + '  ' + Msg + #13#10, True);
 end;
 
 { ---------------- 向导页阶段探测 ---------------- }
