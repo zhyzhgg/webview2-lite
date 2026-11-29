@@ -1,11 +1,12 @@
 name: release
 
 on:
-  # 只手动触发：日常更新走 Edge 便携面板（它在更新 Edge 时顺手部署 WebView2），
-  # 这里只在需要"给别的机器一个离线安装包"时才跑一次。
-  # 想恢复每日自动跟版，取消下面两行注释即可。
-  # schedule:
-  #   - cron: '0 1 * * *'
+  # 每天自动跟版（只跟上游 Edge Stable；解析步骤只读 channels.stable，
+  # 兜底的 Releases API 也只认 edge-stable-portable-x64_* 的 tag，dev/canary 一律忽略）。
+  # 已发布过同一版本时"判断 Release 是否存在"那步会 skip 掉其余步骤，所以日常跑几乎不花时间。
+  # 01:00 UTC = 09:00 CST；想改时间就改这行 cron。
+  schedule:
+    - cron: '0 1 * * *'
   workflow_dispatch:
     inputs:
       version:
@@ -32,6 +33,7 @@ jobs:
   build:
     name: 解析版本 → 构建 → 发布
     runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
