@@ -55,7 +55,7 @@ UsedUserAreasWarning=no
 Name: "cn"; MessagesFile: "{#RepoRoot}\build\installer\lang\ChineseSimplified.isl"
 
 [Files]
-Source: "{#PayloadDir}\*"; DestDir: "{app}\Application\{#MyVersion}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#PayloadDir}\*"; DestDir: "{app}\Application\{#MyVersion}"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: NeedPayload
 Source: "{#RepoRoot}\tools\wv2lite.ps1"; DestDir: "{app}\litesetup"; Flags: ignoreversion solidbreak
 Source: "{#RepoRoot}\tools\wv2probe.ps1"; DestDir: "{app}\litesetup"; Flags: ignoreversion
 Source: "{#RepoRoot}\build\lib\*.ps1"; DestDir: "{app}\litesetup\lib"; Flags: ignoreversion
@@ -166,6 +166,26 @@ begin
 end;
 
 { 探测/结果侧信道统一用 INI：Inno 自带 GetIniString，无需自己解析行 }
+{ 同版本且已经是联动目录（有 .linked 标记）时，不必再铺 520 MiB 文件，
+  也就不会把硬链接冲掉、不需要重建 —— 重装时应用完全不受影响 }
+function NeedPayload: Boolean;
+var
+  Base: String;
+begin
+  Base := ExpandConstant('{app}\Application\{#MyVersion}');
+  { 已经装好（有联动标记，或关键文件都在）就不要再用载荷覆盖：
+    覆盖会把硬链接冲成副本，还会逼出一次"删目录重建"，正在用运行时的程序会被打断 }
+  if FileExists(Base + '\.linked') then begin Result := False; Exit; end;
+  Result := not (
+    FileExists(Base + '\msedge.dll') and
+    FileExists(Base + '\msedgewebview2.exe') and
+    FileExists(Base + '\resources.pak') and
+    FileExists(Base + '\' + '{#MyVersion}' + '.manifest') and
+    FileExists(Base + '\EBWebView\x64\EmbeddedBrowserWebView.dll') and
+    FileExists(Base + '\Locales\zh-TW.pak')
+  );
+end;
+
 function ProbeVal(const Key, Def: String): String;
 begin
   Result := GetIniString('probe', Key, Def, ExpandConstant('{tmp}\wv2probe.ini'));

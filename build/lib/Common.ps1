@@ -16,7 +16,8 @@ $script:Wv2ClientGuid    = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'   # WebView2
 $script:Wv2EdgeGuid      = '{56EB18F8-B008-4CBD-B6D2-8C97FE7E9062}'   # Edge Stable
 $script:Wv2PolicyKey     = 'SOFTWARE\Policies\Microsoft\EdgeUpdate'
 $script:Wv2ClientsKey    = 'SOFTWARE\Microsoft\EdgeUpdate\Clients'
-$script:Wv2StateDir      = Join-Path $env:ProgramData 'webview2-lite'
+# 允许测试/面板把状态目录挪走（默认 %ProgramData%\webview2-lite）
+$script:Wv2StateDir      = if ($env:WV2_STATE_DIR) { $env:WV2_STATE_DIR } else { Join-Path $env:ProgramData 'webview2-lite' }
 
 function Get-Wv2EdgeWebViewRoot {
     $pf86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')

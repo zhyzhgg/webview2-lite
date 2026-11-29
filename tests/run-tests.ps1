@@ -13,6 +13,12 @@ param()
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
+
+# 测试期间把"状态目录"指到临时目录：否则会往真实 %ProgramData%\webview2-lite\logs 写测试日志
+# （真机排查安装问题时会被这些噪音干扰）
+$script:testStateDir = Join-Path $env:TEMP ('wv2test-state-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
+New-Item -ItemType Directory -Force -Path $script:testStateDir | Out-Null
+$env:WV2_STATE_DIR = $script:testStateDir
 $libDir = Join-Path $repoRoot 'build\lib'
 . (Join-Path $libDir 'Common.ps1')
 . (Join-Path $libDir 'Payload.ps1')
@@ -476,6 +482,58 @@ Test-Case 'B10 只给 -PayloadZip 也能联动（无需先下 187 MB 安装包�
     }
 }
 
+Test-Case 'B12 重建联动不再"先删目录"：打开着的文件不被打断' {
+    # 真机事故：重装时旧版本目录被整个删掉再重建，那几秒内启动的 Clash 报"找不到 WebView2 运行时"
+    $root = Join-Path $env:TEMP ('wv2atomic-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
+    $fs = $null
+    try {
+        $out = & (Join-Path $repoRoot 'tests\make-fixture.ps1') -Version $fixtureVer -OutDir (Join-Path $root 'fx')
+        $payload = @($out | Where-Object { Test-Path -LiteralPath $_ })[-1]
+        $profile = Get-Wv2Profile -Version $fixtureVer
+        $edgeVer = Join-Path $root ('Edge\' + $fixtureVer)
+        foreach ($f in ($profile.files | Where-Object { $_.linkMode -eq 'link' })) {
+            $ed = Join-Path $edgeVer $f.target
+            $edd = Split-Path -Parent $ed
+            if (-not (Test-Path -LiteralPath $edd)) { New-Item -ItemType Directory -Force -Path $edd | Out-Null }
+            Copy-Item -LiteralPath (Join-Path $payload $f.target) -Destination $ed -Force
+        }
+        $instRoot = Join-Path $root 'WebView\Application'
+        $target = Join-Path $instRoot $fixtureVer
+        New-Item -ItemType Directory -Force -Path $target | Out-Null
+        foreach ($f in $profile.files) {
+            $d = Join-Path $target $f.target
+            $dd = Split-Path -Parent $d
+            if (-not (Test-Path -LiteralPath $dd)) { New-Item -ItemType Directory -Force -Path $dd | Out-Null }
+            Copy-Item -LiteralPath (Join-Path $payload $f.target) -Destination $d -Force
+        }
+
+        # 模拟"有程序正开着运行时里的文件"：不给 Delete 共享
+        $held = Join-Path $target 'msedge.dll'
+        $fs = [IO.File]::Open($held, 'Open', 'Read', 'ReadWrite')
+
+        $resJson = Join-Path $root 'link.json'
+        & (Join-Path $repoRoot 'tools\wv2lite.ps1') -Action Link -Version $fixtureVer -EdgeRoot $root `
+            -FallbackDir $target -InstallRoot $instRoot -SkipRegistry -AllowRunning -Force -Result $resJson -Quiet *> $null
+        Assert-Equal 0 $LASTEXITCODE '有文件被占用时也应正常返回（不报错、不删目录）'
+
+        $res = Read-Wv2Json -Path $resJson
+        Assert-Equal 'ok' $res.status '对外 status 应为 ok'
+        Assert-Equal 'link-skipped-inuse' $res.mode '内部应标记为"占用跳过"'
+        Assert-Equal 29 @(Get-ChildItem $target -Recurse -File).Count '文件数应保持 29'
+
+        [void]$fs.Seek(0, 'Begin')
+        $buf = New-Object byte[] 4
+        $n = $fs.Read($buf, 0, 4)
+        Assert-True ($n -eq 4) '打开着的句柄应仍能读（说明目录没被删掉）'
+
+        $junk = @(Get-ChildItem $instRoot -Directory | Where-Object { $_.Name -like '.staging-*' -or $_.Name -like '.old-*' })
+        Assert-Equal 0 $junk.Count '不应留下 staging/.old 目录'
+    } finally {
+        if ($fs) { $fs.Dispose() }
+        Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Test-Case 'B9 联动幂等：第二次跑应报 up-to-date 且不破坏链接' {
     $root = Join-Path $env:TEMP ('wv2idem-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
     try {
@@ -591,8 +649,5 @@ Write-Host ("`n=== 结果：通过 {0} / 失败 {1} / 跳过 {2} ===" -f $script
     $(if ($script:Fail -eq 0) { 'Green' } else { 'Red' })
 if ($script:Fail -gt 0) { exit 1 } else { exit 0 }
 
-
-
-
-
-
+# 收尾：清掉测试状态目录
+if ($script:testStateDir) { Remove-Item -LiteralPath $script:testStateDir -Recurse -Force -ErrorAction SilentlyContinue }

@@ -233,7 +233,11 @@ try {
             # 2) 文件与注册
             if ($AlreadyPlaced) {
                 if (-not (Test-Path -LiteralPath $obj.installedPath)) { throw "文件未就位：$($obj.installedPath)" }
-                $n = @(Get-ChildItem -LiteralPath $obj.installedPath -Recurse -File).Count
+                $n = @(Get-ChildItem -LiteralPath $obj.installedPath -Recurse -File -ErrorAction SilentlyContinue).Count
+                $expect = @((Get-Wv2Profile -Version $Version).files).Count
+                if ($n -lt $expect) {
+                    throw ("运行时目录不完整：{0} 个文件（应有 {1}）。若是同版本重装，删除 {2}\.linked 后重试；否则请重新安装。" -f $n, $expect, $obj.installedPath)
+                }
                 Write-Wv2Log ("文件已就位：{0} 个（{1}）" -f $n, $obj.installedPath) 'ok'
                 if (-not $WhatIf) {
                     Write-Wv2ClientRegistry -Version $Version -Location (Split-Path -Parent $obj.installedPath)
@@ -301,7 +305,7 @@ try {
                 } else {
                     try {
                         $lr = Install-Wv2LinkedRuntime -EdgeRoot $edgeRoot -Version $Version -InstallRoot $InstallRoot `
-                                -FallbackDir $obj.installedPath -Force -SkipRegistry:$SkipRegistry -WhatIf:$WhatIf
+                                -FallbackDir $obj.installedPath -SkipRegistry:$SkipRegistry -WhatIf:$WhatIf
                         $usedEdgeRoot = $edgeRoot
                         $linkInfo = [pscustomobject]@{
                             edgeRoot = $edgeRoot
@@ -561,6 +565,12 @@ try {
                 $obj.status = 'up-to-date'
                 Write-Wv2Log '已是同版本联动目录，无需重建' 'ok'
                 Write-ResultAndExit -ResultObject $obj -Code 10
+            }
+            if ($lr.status -eq 'skipped-inuse') {
+                $obj.status = 'ok'
+                $obj.mode = 'link-skipped-inuse'
+                Write-Wv2Log '目标目录正被占用，本次保完整副本（运行时正常，只是没去重）' 'warn'
+                Write-ResultAndExit -ResultObject $obj -Code 0
             }
             if ($lr.status -eq 'planned') {
                 $obj.status = 'ok'

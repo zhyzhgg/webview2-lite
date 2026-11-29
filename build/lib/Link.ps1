@@ -192,6 +192,13 @@ function Install-Wv2LinkedRuntime {
         throw ("跨卷无法建硬链接：Edge 在 {0}，WebView2 在 {1}（需把便携 Edge 挪到同一分区，或用主包完整安装）" -f $volSrc, $volDst)
     }
 
+    # 清掉上次异常退出留下的 staging/.old（不影响识别：版本目录名必须是纯数字）
+    foreach ($junk in @(Get-ChildItem -LiteralPath $InstallRoot -Directory -ErrorAction SilentlyContinue |
+                        Where-Object { $_.Name -like '.staging-*' -or $_.Name -like '.old-*' })) {
+        try { Remove-Item -LiteralPath $junk.FullName -Recurse -Force -ErrorAction Stop }
+        catch { Write-Wv2Log ("遗留目录删不掉：{0}" -f $junk.FullName) 'warn' }
+    }
+
     $reg = Get-Wv2RegisteredVersion
 
     # 目录存在 + 版本一致 ≠ 已经是联动：可能只是完整副本（安装器铺的）。
@@ -206,11 +213,15 @@ function Install-Wv2LinkedRuntime {
             if ((Get-Wv2HardLinkCount -Path $fp) -lt 2) { $looksLinked = $false; break }
         }
     }
+    # 联动成功会写 .linked 标记：有标记 + 文件齐 → 直接认定已联动，连抽查都省了，绝不碰目录
+    $marker = Join-Path $target '.linked'
+    $markerOk = (Test-Path -LiteralPath $marker) -and (@(Get-ChildItem -LiteralPath $target -Recurse -File -ErrorAction SilentlyContinue).Count -ge @($profile.files).Count)
+
     # -SkipRegistry（测试/离线场景）下没有注册表可比，只看文件状态
     $regOk = $false
     if ($SkipRegistry) { $regOk = $true }
     elseif ($reg -and $reg.version -eq $Version) { $regOk = $true }
-    if ($looksLinked -and $regOk -and -not $Force) {
+    if (($markerOk -or $looksLinked) -and $regOk -and -not $Force) {
         Write-Wv2Log ("已是同版本联动目录：{0}" -f $target) 'warn'
         $result.status = 'up-to-date'
         return $result
@@ -272,24 +283,62 @@ function Install-Wv2LinkedRuntime {
             return $result
         }
 
-        if (Test-Path -LiteralPath $target) {
-            if (Test-Wv2VersionInUse -VersionDir $target) { throw "目标版本目录正被使用：$target" }
-            Remove-Item -LiteralPath $target -Recurse -Force
-        }
-        New-Item -ItemType Directory -Force -Path $target | Out-Null
-
-        foreach ($p in $plan) {
-            $dst = Join-Path $target $p.rel
-            $dstDir = Split-Path -Parent $dst
-            if (-not (Test-Path -LiteralPath $dstDir)) { New-Item -ItemType Directory -Force -Path $dstDir | Out-Null }
-            if ($p.hasSrc) {
-                New-Wv2HardLink -Link $dst -Target $p.srcFile
-                $result.linked += $p.rel
-            } else {
-                Copy-Item -LiteralPath $p.copySrc -Destination $dst -Force
-                $result.copied += $p.rel
+        # 先在 staging 里建好，再用"两次改名"换上去：
+        # 直接删目标目录再重建的话，中间那几秒里任何应用去拿 WebView2 都会报"找不到运行时"
+        # （真机上 Clash 就是这样被打断的）。
+        $staging = Join-Path $InstallRoot ('.staging-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
+        New-Item -ItemType Directory -Force -Path $staging | Out-Null
+        try {
+            foreach ($p in $plan) {
+                $dst = Join-Path $staging $p.rel
+                $dstDir = Split-Path -Parent $dst
+                if (-not (Test-Path -LiteralPath $dstDir)) { New-Item -ItemType Directory -Force -Path $dstDir | Out-Null }
+                if ($p.hasSrc) {
+                    New-Wv2HardLink -Link $dst -Target $p.srcFile
+                    $result.linked += $p.rel
+                } else {
+                    Copy-Item -LiteralPath $p.copySrc -Destination $dst -Force
+                    $result.copied += $p.rel
+                }
             }
+            $built = @(Get-ChildItem -LiteralPath $staging -Recurse -File).Count
+            if ($built -ne @($profile.files).Count) {
+                throw ("staging 文件数不对：期望 {0}，实际 {1}" -f @($profile.files).Count, $built)
+            }
+
+            # 换上去：目标改名让位（毫秒级），staging 改名就位
+            $oldDir = $null
+            if (Test-Path -LiteralPath $target) {
+                $oldDir = Join-Path $InstallRoot ('.old-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
+                # 必须用 [IO.Directory]::Move：PowerShell 的 Move-Item 改名失败时会退化成
+                # "逐个搬子文件"，把目录搬成半截（真机上撞到过 29 个文件变 22 个）。
+                try { [System.IO.Directory]::Move($target, $oldDir) }
+                catch {
+                    # Windows 不允许改名"里面有打开文件的目录"。这时**绝不删目录**——
+                    # 删了会让正在用运行时的应用（真机上 Clash 就这样）报"找不到 WebView2"，
+                    # 宁可保留完整副本、放弃这次去重。
+                    Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+                    Write-Wv2Log ("目标目录正被占用，无法原地替换：保留现状（完整副本），本次不去重。原因：{0}" -f $_.Exception.Message) 'warn'
+                    $result.status = 'skipped-inuse'
+                    return $result
+                }
+            }
+            [System.IO.Directory]::Move($staging, $target)
+            if ($oldDir) {
+                try { [System.IO.Directory]::Delete($oldDir, $true) }
+                catch { Write-Wv2Log ("旧目录暂时删不掉，下次再清：{0}" -f $oldDir) 'warn' }
+            }
+        } finally {
+            if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue }
         }
+        # 标记：下次同版本重装时安装器据此跳过铺文件，Link 也据此直接判定"已联动"（不碰目录）
+        try {
+            $mk = Join-Path $target '.linked'
+            [IO.File]::WriteAllText($mk, "linked at " + (Get-Date).ToString('s') + "`r`n")
+            # 隐藏+系统：Get-ChildItem 默认不列它，文件计数仍是 29
+            (Get-Item -LiteralPath $mk -Force).Attributes = [IO.FileAttributes]::Hidden -bor [IO.FileAttributes]::System
+        } catch { }
+
         Write-Wv2Log ("联动完成：硬链接 {0} 个、实拷 {1} 个（{2}）" -f $result.linked.Count, $result.copied.Count, $target) 'ok'
 
         if (-not $SkipRegistry) {
