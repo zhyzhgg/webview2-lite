@@ -18,6 +18,7 @@ $kv = [ordered]@{
     edge        = 0
     edgever     = ''
     lastmode    = ''
+    lastversion = ''
     lastharden  = -1
     lastedgecore = -1
     lastblockedge = -1
@@ -111,6 +112,7 @@ try {
                 $k = $matches[1].Trim(); $v = $matches[2].Trim()
                 switch ($k) {
                     'mode'      { $kv.lastmode = $v }
+                    'version'   { $kv.lastversion = $v }
                     'harden'    { $kv.lastharden = [int]$v }
                     'edgecore'  { if ($v -eq 'auto') { $kv.lastedgecore = 1 } elseif ($v -eq 'skip') { $kv.lastedgecore = 0 } }
                     'blockedge' { $kv.lastblockedge = [int]$v }

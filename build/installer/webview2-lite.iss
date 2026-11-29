@@ -77,7 +77,8 @@ var
   RdoDelete, RdoDisable, RdoKeep: TNewRadioButton;
   DetRunning, DetTasks, DetEdgeCore, DetHardened: Integer;
   DetEdge, DetLastHarden, DetLastEdgeCore, DetLastBlockEdge: Integer;
-  DetHosts, DetServices, DetRegistered, DetInstalled, DetEdgeVer, DetLastMode: String;
+  DetHosts, DetServices, DetRegistered, DetInstalled, DetEdgeVer, DetLastMode, DetLastVersion: String;
+  RepairMode: Boolean;
   ProbeDone, UpToDateOnly: Boolean;
 
 { ---------------- 小工具（必须定义在使用之前） ---------------- }
@@ -202,6 +203,7 @@ begin
   DetEdge := IntOr(ProbeVal('edge', '0'), 0);
   DetEdgeVer := ProbeVal('edgever', '');
   DetLastMode := ProbeVal('lastmode', '');
+  DetLastVersion := ProbeVal('lastversion', '');
   DetLastHarden := IntOr(ProbeVal('lastharden', '-1'), -1);
   DetLastEdgeCore := IntOr(ProbeVal('lastedgecore', '-1'), -1);
   DetLastBlockEdge := IntOr(ProbeVal('lastblockedge', '-1'), -1);
@@ -242,7 +244,8 @@ begin
     Left := 0; Top := Y; Width := OptPage.SurfaceWidth; AutoSize := False; Height := ScaleY(32);
     Caption := '将安装 WebView2 ' + MyVer + '（29 个文件 / {#PayloadMB} MiB）；当前已装：' +
                Pick(DetInstalled = '', '无', DetInstalled) +
-               Pick(DetEdge = 1, '；检测到原版 Edge，默认改为"只禁用"并保留 EdgeCore', '');
+               Pick(DetEdge = 1, '；检测到原版 Edge，默认改为"只禁用"并保留 EdgeCore', '') +
+               Pick(RepairMode, '；上次安装未完整收尾，本次将补做封堵与旧版本清理', '');
     WordWrap := True;
   end;
   Y := Y + ScaleY(34);
@@ -383,7 +386,10 @@ procedure InitializeWizard;
 begin
   RunProbe;
   CreateOptPage;
-  UpToDateOnly := (DetInstalled = MyVer) and (not ParamBool('FORCE', False));
+  { 只有"同版本 且 上次完整收尾（last-options 里记的就是这个版本）"才算真的已是最新；
+    上次若半途失败（封堵/清理没执行），这里放行，走维护流程补做。 }
+  UpToDateOnly := (DetInstalled = MyVer) and (DetLastVersion = MyVer) and (not ParamBool('FORCE', False));
+  RepairMode := (DetInstalled = MyVer) and (DetLastVersion <> MyVer);
   if UpToDateOnly then
   begin
     if WizardSilent then
