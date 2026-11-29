@@ -57,13 +57,18 @@ try {
     # 服务启动类型（Start=4 即 Disabled）
     $svcParts = @()
     foreach ($n in 'edgeupdate', 'edgeupdatem') {
-        $start = (Get-ItemProperty -Path ("HKLM:\SYSTEM\CurrentControlSet\Services\" + $n) -Name Start).Start
+        $svcKey = "HKLM:\SYSTEM\CurrentControlSet\Services\" + $n
+        if (-not (Test-Path -LiteralPath $svcKey)) { $svcParts += "$n`:`:missing"; continue }
+        $start = (Get-ItemProperty -LiteralPath $svcKey -Name Start -ErrorAction SilentlyContinue).Start
         $txt = switch ($start) { 0 { 'Boot' } 1 { 'System' } 2 { 'Automatic' } 3 { 'Manual' } 4 { 'Disabled' } default { "Start=$start" } }
         $svcParts += "$n`:$txt"
     }
     $kv.services = ($svcParts -join ',')
 
-    $kv.tasks = @(Get-ScheduledTask | Where-Object { $_.TaskName -like 'MicrosoftEdgeUpdateTask*' }).Count
+    # Get-ScheduledTask 要 1.7 秒（加载模块 + 枚举全部任务），这里直接数任务目录里的 XML 文件（~50ms）
+    $taskDir = Join-Path $env:SystemRoot 'System32\Tasks'
+    $kv.tasks = @(Get-ChildItem -LiteralPath $taskDir -File -ErrorAction SilentlyContinue |
+                  Where-Object { $_.Name -like 'MicrosoftEdgeUpdateTask*' }).Count
 
     $kv.edgecore = if (Test-Path -LiteralPath (Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft\EdgeCore')) { 1 } else { 0 }
 

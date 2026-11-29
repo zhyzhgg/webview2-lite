@@ -25,7 +25,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Status', 'Probe', 'Install', 'Uninstall', 'Optimize', 'Restore', 'Link')]
+    [ValidateSet('Status', 'Probe', 'Install', 'Uninstall', 'Optimize', 'Restore', 'Link', 'Clean')]
     [string]$Action = 'Status',
 
     [string]$Version,
@@ -97,7 +97,7 @@ function Write-SimpleOut {
     }
     $dir = Split-Path -Parent $Path
     if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-    [IO.File]::WriteAllText($Path, (($lines -join "`r`n") + "`r`n"), (New-Object System.Text.UTF8Encoding(False)))
+    [IO.File]::WriteAllText($Path, (($lines -join "`r`n") + "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
 }
 function Write-ResultAndExit {
     param($ResultObject, [int]$Code)
@@ -343,6 +343,36 @@ try {
                     regvalues     = @($opt.undo | Where-Object { Has-Prop $_ 'key' })
                 })
                 $obj.undoPath = $up
+            }
+            Write-ResultAndExit -ResultObject $obj -Code 0
+        }
+
+        'Clean' {
+            if (-not (Test-Wv2Admin) -and -not $WhatIf) {
+                $obj = New-Wv2Result -Action 'clean'
+                $obj.errors = @('需要管理员权限')
+                Write-ResultAndExit -ResultObject $obj -Code 40
+            }
+            $root = if ($InstallRoot) { $InstallRoot } else { Get-Wv2ApplicationRoot }
+            Write-Wv2Log ("清理旧版本目录（保留 {0} 个）：{1}" -f $KeepOld, $root) 'step'
+            $removed = @()
+            if ($WhatIf) {
+                $all = @(Get-Wv2InstalledVersions -InstallRoot $root)
+                $keep = @($all | Select-Object -First ([Math]::Max(1, $KeepOld)) | ForEach-Object { $_.Name })
+                foreach ($d in ($all | Where-Object { $keep -notcontains $_.Name })) {
+                    Write-Wv2Log ("[计划] 删除 " + $d.FullName)
+                }
+            } else {
+                $removed = @(Remove-Wv2OldVersions -InstallRoot $root -KeepOld $KeepOld)
+            }
+            $obj = New-Wv2Result -Action 'clean'
+            $obj.status = 'ok'
+            $obj.installedPath = $root
+            $obj | Add-Member -NotePropertyName removedVersions -NotePropertyValue @($removed) -Force
+            Write-SimpleOut -Path $SimpleOut -Pairs @{
+                status  = 'ok'
+                removed = @($removed).Count
+                root    = $root
             }
             Write-ResultAndExit -ResultObject $obj -Code 0
         }
