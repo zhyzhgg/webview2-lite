@@ -214,8 +214,55 @@ Test-Case 'B4 卸载记录结构（undo）能写读' {
     Remove-Item -LiteralPath $tmp -Force
 }
 
-Write-Host "`n=== C 真实比对（需要 artifacts 与已安装目录） ===" -ForegroundColor Cyan
+Test-Case 'B5 联动模式：27 个硬链接 + 2 个实拷，Edge 目录被移走仍可用' {
+    $linkRoot = Join-Path $env:TEMP ('wv2link-test-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
+    try {
+        $out = & (Join-Path $repoRoot 'tests\make-fixture.ps1') -Version $fixtureVer -OutDir (Join-Path $linkRoot 'fx')
+        $payload = @($out | Where-Object { Test-Path -LiteralPath $_ })[-1]
+        Assert-True ($payload -and (Test-Path -LiteralPath $payload)) '应生成假 payload'
 
+        $profile = Get-Wv2Profile -Version $fixtureVer
+        $edgeVer = Join-Path $linkRoot ('Edge\' + $fixtureVer)
+        New-Item -ItemType Directory -Force -Path $edgeVer | Out-Null
+        foreach ($f in ($profile.files | Where-Object { $_.linkMode -eq 'link' })) {
+            $dst = Join-Path $edgeVer $f.target
+            $d = Split-Path -Parent $dst
+            if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
+            Copy-Item -LiteralPath (Join-Path $payload $f.target) -Destination $dst -Force
+        }
+        Assert-Equal 27 @(Get-ChildItem $edgeVer -Recurse -File).Count 'Edge 树只放 27 个可链接文件'
+
+        $instRoot = Join-Path $linkRoot 'WebView\Application'
+        New-Item -ItemType Directory -Force -Path $instRoot | Out-Null
+        $resJson = Join-Path $linkRoot 'link.json'
+        & (Join-Path $repoRoot 'tools\wv2lite.ps1') -Action Link -Version $fixtureVer -EdgeRoot $linkRoot `
+            -FallbackDir $payload -InstallRoot $instRoot -SkipRegistry -AllowRunning -Result $resJson -Quiet *> $null
+        Assert-Equal 0 $LASTEXITCODE 'Link 退出码'
+
+        $res = Read-Wv2Json -Path $resJson
+        Assert-Equal 'ok' $res.status '联动状态'
+        Assert-Equal 27 @($res.linked).Count '硬链接数'
+        Assert-Equal 2 @($res.copied).Count '实拷数'
+        Assert-True $res.sameVolume '应判定同卷'
+
+        $target = Join-Path $instRoot $fixtureVer
+        Assert-Equal 29 @(Get-ChildItem $target -Recurse -File).Count '联动目录文件数'
+        $links = @(& fsutil.exe hardlink list (Join-Path $target 'msedge.dll') 2>&1 | Where-Object { $_ })
+        Assert-Equal 2 $links.Count 'msedge.dll 应有两条路径'
+        $copyLinks = @(& fsutil.exe hardlink list (Join-Path $target 'msedgewebview2.exe') 2>&1 | Where-Object { $_ })
+        Assert-Equal 1 $copyLinks.Count 'msedgewebview2.exe 应是实拷（单路径）'
+
+        # 断链演练：把 Edge 树移走，WebView2 目录应保持完整（硬链接持有数据）
+        Rename-Item -LiteralPath (Join-Path $linkRoot 'Edge') -NewName 'Edge_moved'
+        Assert-Equal 29 @(Get-ChildItem $target -Recurse -File).Count '移走 Edge 后文件仍在'
+        Assert-Equal 2 @(& fsutil.exe hardlink list (Join-Path $target 'msedge.dll') 2>&1 | Where-Object { $_ }).Count '移走 Edge 后硬链接仍有效'
+        Rename-Item -LiteralPath (Join-Path $linkRoot 'Edge_moved') -NewName 'Edge'
+    } finally {
+        if (Test-Path -LiteralPath $linkRoot) { Remove-Item -LiteralPath $linkRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+Write-Host "`n=== C 真实比对（需要 artifacts 与已安装目录） ===" -ForegroundColor Cyan
 $installedRoot = Get-Wv2ApplicationRoot
 $installedDirs = @()
 if (Test-Path -LiteralPath $installedRoot) {

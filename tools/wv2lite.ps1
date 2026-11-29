@@ -25,7 +25,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Status', 'Probe', 'Install', 'Uninstall', 'Optimize', 'Restore')]
+    [ValidateSet('Status', 'Probe', 'Install', 'Uninstall', 'Optimize', 'Restore', 'Link')]
     [string]$Action = 'Status',
 
     [string]$Version,
@@ -42,6 +42,9 @@ param(
     [switch]$NoProgramData,
     [switch]$SkipOptimize,
 
+    [string]$EdgeRoot,
+    [string]$FallbackDir,
+    [switch]$SkipRegistry,
     [switch]$AlreadyPlaced,
     [switch]$Close,
     [switch]$ForceClose,
@@ -71,6 +74,7 @@ if (-not $libDir) { throw "找不到 lib 目录（查找过：$($candidates -joi
 . (Join-Path $libDir 'Guard.ps1')
 . (Join-Path $libDir 'Optimize.ps1')
 . (Join-Path $libDir 'Install.ps1')
+. (Join-Path $libDir 'Link.ps1')
 
 $logPath = Join-Path $script:Wv2StateDir ('logs\wv2lite-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
 Initialize-Wv2Log -Path $logPath
@@ -333,6 +337,72 @@ try {
             Write-ResultAndExit -ResultObject $obj -Code 0
         }
 
+        'Link' {
+            if (-not $Version) { throw 'Link 需要 -Version' }
+            if (-not $EdgeRoot) { throw 'Link 需要 -EdgeRoot（便携包根目录）' }
+            # -SkipRegistry 表示完全不碰 HKLM（测试用），此时不强制提权
+            if (-not (Test-Wv2Admin) -and -not $WhatIf -and -not $SkipRegistry) {
+                $obj = New-Wv2Result -Action 'link' -Version $Version
+                $obj.errors = @('需要管理员权限')
+                Write-ResultAndExit -ResultObject $obj -Code 40
+            }
+
+            $obj = New-Wv2Result -Action 'link' -Version $Version
+            $obj.mode = 'link'
+            $reg = Get-Wv2RegisteredVersion
+            $obj.previousVersion = if ($reg) { $reg.version } else { $null }
+            $obj.installedPath = Join-Path $(if ($InstallRoot) { $InstallRoot } else { Get-Wv2ApplicationRoot }) $Version
+
+            # 覆盖同版本 / 换版本时，旧目录可能被占用
+            $sum = Get-Wv2RunningSummary
+            $obj.running = @($sum.items)
+            if ($sum.total -gt 0) {
+                Write-Wv2Log ("检测到 {0} 个 WebView2 进程（宿主：{1}）" -f $sum.total, (($sum.items | ForEach-Object { $_.host }) -join ', ')) 'warn'
+                if ($Close) {
+                    $g = Stop-Wv2RunningProcesses -Mode $(if ($ForceClose) { 'force' } else { 'graceful' }) -TimeoutSec 8
+                    $obj.closed = @($g.closed)
+                    if ($g.totalAfter -gt 0) {
+                        $obj.status = 'failed'; $obj.errors = @('仍有程序在使用 WebView2')
+                        $obj | Add-Member -NotePropertyName reason -NotePropertyValue 'running-apps' -Force
+                        Write-ResultAndExit -ResultObject $obj -Code 41
+                    }
+                } elseif ($reg -and $reg.version -eq $Version -or -not $AllowRunning) {
+                    $obj.status = 'failed'; $obj.errors = @('有程序正在使用 WebView2，未允许关闭')
+                    $obj | Add-Member -NotePropertyName reason -NotePropertyValue 'running-apps' -Force
+                    Write-Wv2Log '已中止：请先关闭这些程序（或加 -Close）' 'err'
+                    Write-ResultAndExit -ResultObject $obj -Code 41
+                }
+            }
+
+            $lr = $null
+            try {
+                $lr = Install-Wv2LinkedRuntime -EdgeRoot $EdgeRoot -Version $Version -InstallRoot $InstallRoot `
+                        -FallbackDir $FallbackDir -Force:$Force -SkipRegistry:$SkipRegistry -WhatIf:$WhatIf
+            } catch {
+                $obj.status = 'failed'
+                $obj.errors = @($_.Exception.Message)
+                Write-Wv2Log ('联动失败：' + $_.Exception.Message) 'err'
+                Write-ResultAndExit -ResultObject $obj -Code 20
+            }
+
+            $obj | Add-Member -NotePropertyName linked -NotePropertyValue @($lr.linked) -Force
+            $obj | Add-Member -NotePropertyName copied -NotePropertyValue @($lr.copied) -Force
+            $obj | Add-Member -NotePropertyName edgeDir -NotePropertyValue $lr.edgeDir -Force
+            $obj | Add-Member -NotePropertyName sameVolume -NotePropertyValue $lr.sameVolume -Force
+
+            if ($lr.status -eq 'up-to-date') { Write-ResultAndExit -ResultObject $obj -Code 10 }
+            $obj.status = 'ok'
+            Write-Wv2Log ("联动完成：{0}（链接 {1} / 实拷 {2}）" -f $Version, @($lr.linked).Count, @($lr.copied).Count) 'ok'
+            Write-SimpleOut -Path $SimpleOut -Pairs @{
+                status = 'ok'
+                version = $Version
+                linked  = @($lr.linked).Count
+                copied  = @($lr.copied).Count
+                edgedir = $lr.edgeDir
+            }
+            Write-ResultAndExit -ResultObject $obj -Code 0
+        }
+
         'Restore' {
             if (-not (Test-Wv2Admin) -and -not $WhatIf) {
                 $obj = New-Wv2Result -Action 'restore'
@@ -365,6 +435,7 @@ try {
     }
     exit 2
 }
+
 
 
 

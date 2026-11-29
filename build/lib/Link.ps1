@@ -1,0 +1,166 @@
+#Requires -Version 5.1
+<#
+  webview2-lite · 联动模式（去重）
+  把 WebView2 版本目录里的 27 个文件做成指向便携 Edge 同版本目录的硬链接，
+  另外 2 个（被 Edge 侧瘦身删掉的）从随包 fallback 目录实拷。
+  收益：520.6 MiB → 5.5 MiB；代价：必须与便携 Edge 同卷、同版本。
+#>
+
+function Initialize-Wv2HardLinkApi {
+    if ('Wv2.Native' -as [type]) { return }
+    Add-Type -Namespace Wv2 -Name Native -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode, SetLastError=true)]
+public static extern bool CreateHardLinkW(string lpFileName, string lpExistingFileName, System.IntPtr lpSecurityAttributes);
+'@
+}
+
+function New-Wv2HardLink {
+    param([Parameter(Mandatory)][string]$Link, [Parameter(Mandatory)][string]$Target)
+    Initialize-Wv2HardLinkApi
+    if (-not [Wv2.Native]::CreateHardLinkW($Link, $Target, [IntPtr]::Zero)) {
+        $code = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+        throw ("创建硬链接失败（Win32 $code）：$Link ← $Target")
+    }
+}
+
+function Get-Wv2VolumeRoot {
+    param([Parameter(Mandatory)][string]$Path)
+    $full = [IO.Path]::GetFullPath($Path)
+    $root = [IO.Path]::GetPathRoot($full)
+    return $root.TrimEnd('\').ToUpperInvariant()
+}
+
+function Get-Wv2HardLinkCount {
+    param([Parameter(Mandatory)][string]$Path)
+    $out = & fsutil.exe hardlink list $Path 2>&1
+    if ($LASTEXITCODE -ne 0) { return 0 }
+    return @($out | Where-Object { $_ -and $_.Trim() }).Count
+}
+
+function Resolve-Wv2EdgeVersionDir {
+    <#
+      .SYNOPSIS
+        在便携包根 / Edge 目录 / 版本目录三种输入下，定位到 Edge\<ver>\ 这一层。
+    #>
+    param([Parameter(Mandatory)][string]$EdgeRoot, [Parameter(Mandatory)][string]$Version)
+    if (-not (Test-Path -LiteralPath $EdgeRoot)) { throw "便携包路径不存在：$EdgeRoot" }
+    $candidates = @(
+        $EdgeRoot
+        (Join-Path $EdgeRoot $Version)
+        (Join-Path (Join-Path $EdgeRoot 'Edge') $Version)
+    )
+    foreach ($c in $candidates) {
+        if ((Test-Path -LiteralPath (Join-Path $c 'msedge.dll')) -and ((Split-Path -Leaf $c) -eq $Version)) { return (Resolve-Path -LiteralPath $c).Path }
+    }
+    # 兜底：只要 msedge.dll 在，允许用目录名与版本不一致的情况（仅提示）
+    foreach ($c in $candidates) {
+        if (Test-Path -LiteralPath (Join-Path $c 'msedge.dll')) {
+            Write-Wv2Log ("注意：Edge 版本目录名与目标版本不一致（目录名 $((Split-Path -Leaf $c))，目标 $Version）" ) 'warn'
+            return (Resolve-Path -LiteralPath $c).Path
+        }
+    }
+    throw "找不到 Edge 版本目录：$EdgeRoot（期望 …\Edge\$Version\msedge.dll）"
+}
+
+function Install-Wv2LinkedRuntime {
+    <#
+      .SYNOPSIS
+        用硬链接把 WebView2 版本目录"搭"到便携 Edge 的同版本目录上。
+      .PARAMETER FallbackDir
+        随包附带的 fallback 目录（含 msedgewebview2.exe、Locales\zh-TW.pak 这类 Edge 侧被删掉的文件）。
+      .OUTPUTS
+        结果对象：status / linked / copied / missing / sameVolume / installedPath
+    #>
+    param(
+        [Parameter(Mandatory)][string]$EdgeRoot,
+        [Parameter(Mandatory)][string]$Version,
+        [string]$InstallRoot,
+        [string]$FallbackDir,
+        [string]$ProfilePath,
+        [switch]$Force,
+        [switch]$SkipRegistry,
+        [switch]$WhatIf
+    )
+    if (-not $InstallRoot) { $InstallRoot = (Get-Wv2ApplicationRoot) }
+    $profile = Get-Wv2Profile -ProfilePath $ProfilePath -Version $Version
+    $src = Resolve-Wv2EdgeVersionDir -EdgeRoot $EdgeRoot -Version $Version
+    $target = Join-Path $InstallRoot $Version
+    $result = [pscustomobject]@{
+        status       = 'failed'
+        version      = $Version
+        edgeDir      = $src
+        installedPath = $target
+        sameVolume   = $false
+        linked       = @()
+        copied       = @()
+        missing      = @()
+    }
+
+    $volSrc = Get-Wv2VolumeRoot -Path $src
+    $volDst = Get-Wv2VolumeRoot -Path $InstallRoot
+    $result.sameVolume = ($volSrc -eq $volDst)
+    if (-not $result.sameVolume) {
+        throw ("跨卷无法建硬链接：Edge 在 {0}，WebView2 在 {1}（需把便携 Edge 挪到同一分区，或用主包完整安装）" -f $volSrc, $volDst)
+    }
+
+    $reg = Get-Wv2RegisteredVersion
+    if ((Test-Path -LiteralPath $target) -and $reg -and $reg.version -eq $Version -and -not $Force) {
+        Write-Wv2Log ("已是同版本联动目录：{0}" -f $target) 'warn'
+        $result.status = 'up-to-date'
+        return $result
+    }
+
+    # 逐条分类：能链接的、要实拷的、缺的
+    $plan = foreach ($f in $profile.files) {
+        $srcFile = Join-Path $src ($f.target)
+        $hasSrc = Test-Path -LiteralPath $srcFile
+        $copySrc = $null
+        if ($FallbackDir) {
+            $cand = Join-Path $FallbackDir ($f.target)
+            if (Test-Path -LiteralPath $cand) { $copySrc = $cand }
+        }
+        [pscustomobject]@{ rel = $f.target; mode = $f.linkMode; srcFile = $srcFile; hasSrc = $hasSrc; copySrc = $copySrc }
+    }
+
+    $missing = @($plan | Where-Object { -not $_.hasSrc -and -not $_.copySrc })
+    if ($missing.Count -gt 0) {
+        $result.missing = @($missing | ForEach-Object { $_.rel })
+        $msg = '源目录缺 {0} 个文件且没有 fallback：{1}' -f $missing.Count, (($missing | ForEach-Object { $_.rel }) -join ', ')
+        if ($WhatIf) { Write-Wv2Log ('[计划] ' + $msg) 'warn'; return $result }
+        throw $msg
+    }
+
+    if ($WhatIf) {
+        Write-Wv2Log ("[计划] 联动到 {0}：链接 {1} 个、实拷 {2} 个" -f $target,
+            @($plan | Where-Object { $_.hasSrc }).Count, @($plan | Where-Object { -not $_.hasSrc }).Count)
+        $result.status = 'planned'
+        return $result
+    }
+
+    if (Test-Path -LiteralPath $target) {
+        if (Test-Wv2VersionInUse -VersionDir $target) { throw "目标版本目录正被使用：$target" }
+        Remove-Item -LiteralPath $target -Recurse -Force
+    }
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
+
+    foreach ($p in $plan) {
+        $dst = Join-Path $target $p.rel
+        $dstDir = Split-Path -Parent $dst
+        if (-not (Test-Path -LiteralPath $dstDir)) { New-Item -ItemType Directory -Force -Path $dstDir | Out-Null }
+        if ($p.hasSrc) {
+            New-Wv2HardLink -Link $dst -Target $p.srcFile
+            $result.linked += $p.rel
+        } else {
+            Copy-Item -LiteralPath $p.copySrc -Destination $dst -Force
+            $result.copied += $p.rel
+        }
+    }
+    Write-Wv2Log ("联动完成：硬链接 {0} 个、实拷 {1} 个（{2}）" -f $result.linked.Count, $result.copied.Count, $target) 'ok'
+
+    if (-not $SkipRegistry) {
+        Write-Wv2ClientRegistry -Version $Version -Location $InstallRoot
+    }
+    $result.status = 'ok'
+    return $result
+}
+

@@ -87,6 +87,14 @@ WebView2Lite-Setup-<ver>-x64.exe /VERYSILENT /RESULT=C:\tmp\r.json
 另外重装时会**沿用上次勾的选项**（存在 `%ProgramData%\webview2-lite\last-options.ini`），不用每次重选。
 
 
+## 联动模式（与便携 Edge 去重，实验）
+
+WebView2 的 29 个文件里有 27 个和便携 Edge 的同版本目录**是同一份数据**，所以可以把它们做成硬链接：
+`wv2lite.ps1 -Action Link -Version <ver> -EdgeRoot <便携包根>`。空间 520.6 MiB → **5.5 MiB**（另 2 个文件实拷）。
+
+- 前提：**Edge 与 EdgeWebView 同卷**（现在 Edge 在 D:、WebView2 在 C:，跨卷建不了）；
+- 它不破坏可用性：Edge 目录被删/被移走时，硬链接仍持有数据，WebView2 照常跑（B5 用例固化了这条）；
+- 顺序与验收见 [`docs/集成契约.md`](docs/集成契约.md) 第 7 节。
 ## 目录结构
 
 ```
@@ -138,3 +146,4 @@ GitHub 收不到微软的推送，所以不存在"微软一发版就立刻构建
 ## 许可
 
 代码 MIT。**发布物里的运行时文件是微软的**（与官方 Edge 载荷逐字节一致），本项目只是把它们重新组织成 WebView2 的目录形态。请自行评估二次分发风险。
+
