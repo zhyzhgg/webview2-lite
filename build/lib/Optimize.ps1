@@ -302,7 +302,12 @@ function Invoke-Wv2Optimize {
                 if ($Mode -eq 'delete' -and [string]$s.StartType -eq 'Disabled' -and [string]$s.Status -eq 'Stopped') {
                     Write-Wv2Log ("服务 {0} 已停用，按「删除」继续" -f $name)
                 }
-                [void]$undo.Add([pscustomobject]@{ name = $name; existed = $true; startType = [string]$s.StartType; deleted = ($Mode -eq 'delete') })
+                # 记下 ImagePath：删除后要能重建（否则卸载还原时只能干瞪眼）
+                $imgPath = ''
+                try {
+                    $imgPath = [string](Get-ItemProperty -LiteralPath ("HKLM:\SYSTEM\CurrentControlSet\Services\" + $name) -Name ImagePath -ErrorAction Stop).ImagePath
+                } catch { }
+                [void]$undo.Add([pscustomobject]@{ name = $name; existed = $true; startType = [string]$s.StartType; deleted = ($Mode -eq 'delete'); imagePath = $imgPath })
                 if ($WhatIf) { Write-Wv2Log ("[计划] 服务 {0}：停止 + {1}" -f $name, $(if ($Mode -eq 'delete') { '删除' } else { '改 Disabled' })) }
                 else {
                     try { Stop-Service -Name $name -Force -ErrorAction Stop } catch { Write-Wv2Log ("停止服务 $name 失败：" + $_.Exception.Message) 'warn' }
@@ -462,7 +467,7 @@ function Invoke-Wv2Optimize {
     return [pscustomobject]@{ changes = $changes; undo = @($undo); state = (Get-Wv2OptimizeState) }
 }
 
-function Undo-Wv2Optimize {
+function Restore-Wv2UndoFile {
     param([Parameter(Mandatory)][string]$UndoPath, [switch]$WhatIf)
     $u = Read-Wv2Json -Path $UndoPath
     Write-Wv2Log ("还原优化项：{0}" -f $UndoPath) 'step'
@@ -517,15 +522,52 @@ function Undo-Wv2Optimize {
         if (-not $s.name) { continue }
         $cur = Get-Service -Name $s.name -ErrorAction SilentlyContinue
         if ($WhatIf) { Write-Wv2Log ("[计划] 服务 {0} → {1}" -f $s.name, $s.startType) ; continue }
-        if (-not $cur) { Write-Wv2Log ("服务 {0} 已被删除，无法自动重建（重装 Edge/WebView2 会恢复）" -f $s.name) 'warn'; continue }
+        if (-not $cur) {
+            if ($s.deleted -and $s.imagePath) {
+                if ($WhatIf) { Write-Wv2Log ("[计划] 重建服务 {0}（sc create，start={1}）" -f $s.name, $s.startType) ; continue }
+                $startKind = switch ([string]$s.startType) { 'Automatic' { 'auto' } 'Manual' { 'demand' } default { 'demand' } }
+                $out = & sc.exe create $s.name 'binPath=' ([string]$s.imagePath) 'start=' $startKind 2>&1
+                if ($LASTEXITCODE -in 0, 1073) {
+                    if ([string]$s.startType -eq 'Disabled') { & sc.exe config $s.name 'start=' 'disabled' *> $null }
+                    Write-Wv2Log ("服务 {0} 已重建（{1}）" -f $s.name, $s.startType) 'ok'
+                } else {
+                    Write-Wv2Log ("重建服务 {0} 失败（{1}）：{2}" -f $s.name, $LASTEXITCODE, (($out | Out-String).Trim())) 'warn'
+                }
+                continue
+            }
+            Write-Wv2Log ("服务 {0} 已被删除且没有 ImagePath 记录，无法重建（重装 Edge/WebView2 会恢复）" -f $s.name) 'warn'
+            continue
+        }
         try { Set-Service -Name $s.name -StartupType $s.startType -ErrorAction Stop; Write-Wv2Log ("服务 {0} 启动类型恢复为 {1}" -f $s.name, $s.startType) 'ok' }
         catch { Write-Wv2Log ("恢复服务 {0} 失败：{1}" -f $s.name, $_.Exception.Message) 'warn' }
     }
     Write-Wv2Log '还原完成（计划任务与目录内容不自动重建）' 'ok'
 }
 
+function Get-Wv2UndoFiles {
+    <#
+      .SYNOPSIS
+        列出撤销记录，按时间从新到旧。
+      .DESCRIPTION
+        卸载时要"还原到首次安装前的基线"，必须从最新往最早依次应用：
+        只应用最近一份会把策略还原成"上次安装前"的状态（那时已经是 0 了），等于没还原。
+    #>
+    param([string]$UndoDir)
+    if (-not $UndoDir) { $UndoDir = Join-Path $script:Wv2StateDir 'undo' }
+    if (-not (Test-Path -LiteralPath $UndoDir)) { return @() }
+    return @(Get-ChildItem -LiteralPath $UndoDir -Filter '*.json' -File -ErrorAction SilentlyContinue |
+             Sort-Object LastWriteTime -Descending)
+}
 
-
-
-
-
+function Undo-Wv2Optimize {
+    param([string]$UndoPath, [switch]$All, [string]$UndoDir, [switch]$WhatIf)
+    if ($All) {
+        $files = @(Get-Wv2UndoFiles -UndoDir $UndoDir)
+        if ($files.Count -eq 0) { Write-Wv2Log '没有撤销记录，跳过还原' 'warn'; return }
+        Write-Wv2Log ("按倒序应用 {0} 份撤销记录（回到首次安装前的状态）" -f $files.Count) 'step'
+        foreach ($f in $files) { Restore-Wv2UndoFile -UndoPath $f.FullName -WhatIf:$WhatIf }
+        return
+    }
+    if (-not $UndoPath) { throw '需要 -UndoPath 或 -All' }
+    Restore-Wv2UndoFile -UndoPath $UndoPath -WhatIf:$WhatIf
+}

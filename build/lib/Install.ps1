@@ -321,6 +321,136 @@ function Uninstall-Wv2Runtime {
     return $result
 }
 
+function Invoke-Wv2PurgeOfficial {
+    <#
+      .SYNOPSIS
+        把机器上"官方"的 WebView2 运行时清掉（首次安装前用）。
+      .DESCRIPTION
+        官方卸载方式是 <安装目录>\Application\<ver>\Installer\setup.exe
+        --uninstall --msedgewebview2 --system-level --verbose-logging --force-uninstall。
+        有卸载器就调它；没有（或失败）就退到手动清理：删卸载条目 + 删版本目录 + 清 Clients/ClientState。
+        绝不整目录删 Application（我们的硬链接可能在旁边），也绝不因为失败阻断安装。
+      .OUTPUTS
+        status = absent | purged | skipped-self | skipped-inuse | failed
+    #>
+    param([string]$InstallRoot, [switch]$Force, [switch]$WhatIf)
+    $result = [pscustomobject]@{
+        status         = 'absent'
+        method         = ''
+        removedEntries = @()
+        removedDirs    = @()
+        errors         = @()
+    }
+    $appRoot = if ($InstallRoot) { $InstallRoot } else { Get-Wv2ApplicationRoot }
+    $ours = '{A1C7F3B2-5E4D-4A8B-9C1E-0F2D3B4A5C6D}_is1'
+
+    # 自我保护：本机已经是我们装的（有条目或上次选项）就什么都不做
+    $entries = @(Get-Wv2UninstallEntries)
+    $hasSelf = @($entries | Where-Object { $_.key -eq $ours }).Count -gt 0
+    $lastOpt = Join-Path $script:Wv2StateDir 'last-options.ini'
+    if ((-not $Force) -and ($hasSelf -or (Test-Path -LiteralPath $lastOpt))) {
+        Write-Wv2Log '本机已有 webview2-lite 安装，跳过"清理官方运行时"'
+        $result.status = 'skipped-self'
+        return $result
+    }
+
+    $dirs = @(Get-ChildItem -LiteralPath $appRoot -Directory -ErrorAction SilentlyContinue)
+    $official = @($entries | Where-Object { $_.key -ne $ours -and $_.displayName -match 'Microsoft Edge WebView2 Runtime' })
+
+    # 官方卸载器：优先找目录里的 Installer\setup.exe，其次看卸载条目里写的路径
+    $setupExe = $null
+    foreach ($d in $dirs) {
+        $cand = Join-Path (Join-Path $d.FullName 'Installer') 'setup.exe'
+        if (Test-Path -LiteralPath $cand) { $setupExe = $cand; break }
+    }
+    if (-not $setupExe) {
+        foreach ($e in $official) {
+            if ($e.uninstallString -match '"([^"]*setup\.exe)"') {
+                if (Test-Path -LiteralPath $matches[1]) { $setupExe = $matches[1]; break }
+            }
+        }
+    }
+
+    if ($official.Count -eq 0 -and -not $setupExe -and $dirs.Count -eq 0) {
+        Write-Wv2Log '没有发现官方 WebView2 运行时，无需清理'
+        return $result
+    }
+
+    # 1) 走官方卸载器
+    if ($setupExe) {
+        Write-Wv2Log ("发现官方卸载器：{0}" -f $setupExe)
+        if ($WhatIf) {
+            Write-Wv2Log ("[计划] setup.exe --uninstall --msedgewebview2 --system-level --force-uninstall")
+            $result.status = 'purged'
+            $result.method = 'official-uninstaller'
+            return $result
+        }
+        try {
+            $args = @('--uninstall', '--msedgewebview2', '--system-level', '--verbose-logging', '--force-uninstall')
+            $proc = Start-Process -FilePath $setupExe -ArgumentList $args -Wait -PassThru -WindowStyle Hidden
+            Write-Wv2Log ("官方卸载器退出码：{0}" -f $proc.ExitCode)
+        } catch {
+            Write-Wv2Log ("调用官方卸载器失败：{0}" -f $_.Exception.Message) 'warn'
+            [void]$result.errors.Add($_.Exception.Message)
+        }
+        $leftDirs = @(Get-ChildItem -LiteralPath $appRoot -Directory -ErrorAction SilentlyContinue)
+        if ($leftDirs.Count -eq 0) {
+            $result.status = 'purged'
+            $result.method = 'official-uninstaller'
+            $result.removedEntries = @($official | ForEach-Object { $_.key })
+            Write-Wv2Log '官方运行时已由官方卸载器移除' 'ok'
+            return $result
+        }
+        Write-Wv2Log ("官方卸载器之后仍有 {0} 个版本目录，转为手动清理" -f $leftDirs.Count) 'warn'
+    }
+
+    # 2) 手动清理
+    $result.method = 'manual'
+    foreach ($e in $official) {
+        if ($WhatIf) { Write-Wv2Log ("[计划] 删除官方卸载条目：{0}（视图 {1}）" -f $e.displayName, $e.view) ; continue }
+        try { Remove-Wv2UninstallEntry -View $e.view -Key $e.key; Write-Wv2Log ("已删除卸载条目：{0}" -f $e.key) 'ok'; [void]$result.removedEntries.Add($e.key) }
+        catch { Write-Wv2Log ("删卸载条目失败：{0}" -f $_.Exception.Message) 'warn'; [void]$result.errors.Add($_.Exception.Message) }
+    }
+    $anyInUse = $false
+    foreach ($d in $dirs) {
+        if ($WhatIf) { Write-Wv2Log ("[计划] 删除版本目录：{0}" -f $d.FullName) ; continue }
+        if (Test-Wv2VersionInUse -VersionDir $d.FullName) {
+            $anyInUse = $true
+            Write-Wv2Log ("目录正被使用，保留：{0}" -f $d.FullName) 'warn'
+            continue
+        }
+        try {
+            Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction Stop
+            Write-Wv2Log ("已删除版本目录：{0}" -f $d.Name) 'ok'
+            [void]$result.removedDirs.Add($d.Name)
+        } catch {
+            # 常见于只读/权限：清掉只读属性、夺回所有权再试一次
+            try {
+                Get-ChildItem -LiteralPath $d.FullName -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { $_.Attributes = 'Normal' }
+                & takeown.exe /F $d.FullName /R /D Y *> $null
+                & icacls.exe $d.FullName /grant "*S-1-5-32-544:(OI)(CI)F" /T /C *> $null
+                Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction Stop
+                Write-Wv2Log ("已删除版本目录（重试成功）：{0}" -f $d.Name) 'ok'
+                [void]$result.removedDirs.Add($d.Name)
+            } catch {
+                Write-Wv2Log ("删除版本目录失败：{0}（{1}）" -f $d.Name, $_.Exception.Message) 'warn'
+                [void]$result.errors.Add($_.Exception.Message)
+            }
+        }
+    }
+
+    if (-not $WhatIf) {
+        # 官方那套安装记录（pv/location）也一并清掉，随后由我们写入自己的
+        try { Remove-Wv2ClientRegistry } catch { }
+    }
+
+    if ($anyInUse) { $result.status = 'skipped-inuse' }
+    elseif ($result.errors.Count -gt 0 -and @($result.removedDirs).Count -eq 0 -and @($result.removedEntries).Count -eq 0) { $result.status = 'failed' }
+    else { $result.status = 'purged' }
+    Write-Wv2Log ("官方运行时清理结果：{0}（方式 {1}）" -f $result.status, $result.method) $(if ($result.status -eq 'purged') { 'ok' } else { 'warn' })
+    return $result
+}
+
 function Get-Wv2Status {
     $state = Get-Wv2OptimizeState
     $reg = Get-Wv2RegisteredVersion
@@ -340,5 +470,3 @@ function Get-Wv2Status {
         edgeWebViewRoot = (Get-Wv2EdgeWebViewRoot)
     }
 }
-
-

@@ -25,12 +25,13 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Status', 'Probe', 'Install', 'Uninstall', 'Optimize', 'Restore', 'Link', 'Clean', 'Tidy')]
+    [ValidateSet('Status', 'Probe', 'Install', 'Uninstall', 'Optimize', 'Restore', 'Link', 'Clean', 'Tidy', 'Purge')]
     [string]$Action = 'Status',
 
     [string]$Version,
     [string]$StageDir,
     [string]$InstallRoot,
+    [string]$LibDir,
     [string]$Result,
     [string]$UndoPath,
     [string]$SimpleOut,
@@ -46,6 +47,8 @@ param(
     [string]$FallbackDir,
     [string]$PayloadZip,
     [string]$Link = 'off',
+    [switch]$KeepBlocking,
+    [switch]$PurgeOfficial,
     [switch]$SkipRegistry,
     [switch]$AlreadyPlaced,
     [switch]$Close,
@@ -60,7 +63,13 @@ param(
 $ErrorActionPreference = 'Stop'
 
 # lib 定位：仓库内 build\lib；安装后 {app}\litesetup\lib
-$candidates = @(
+$candidates = @()
+if ($LibDir) {
+    # 安装器在 ssInstall 阶段把脚本解到 {tmp}：可能平铺，也可能在 {tmp}\lib
+    $candidates += $LibDir
+    $candidates += (Join-Path $LibDir 'lib')
+}
+$candidates += @(
     (Join-Path $PSScriptRoot 'lib'),
     (Join-Path (Split-Path -Parent $PSScriptRoot) 'build\lib'),
     (Join-Path $PSScriptRoot '..\build\lib')
@@ -228,6 +237,13 @@ try {
             }
 
             # 2) 文件与注册
+            # 可选：铺文件之前先把官方运行时清掉（安装器在 ssInstall 里已单独跑过一次，
+            # 这里是为了让面板/脚本走 CLI 时也有同样能力）
+            if ($PurgeOfficial -and -not $AlreadyPlaced) {
+                $pr = Invoke-Wv2PurgeOfficial -InstallRoot $InstallRoot -WhatIf:$WhatIf
+                $obj | Add-Member -NotePropertyName purgedOfficial -NotePropertyValue $pr.status -Force
+            }
+
             if ($AlreadyPlaced) {
                 if (-not (Test-Path -LiteralPath $obj.installedPath)) { throw "文件未就位：$($obj.installedPath)" }
                 $n = @(Get-ChildItem -LiteralPath $obj.installedPath -Recurse -File -ErrorAction SilentlyContinue).Count
@@ -354,12 +370,17 @@ try {
             if ($sum.total -gt 0 -and $Close) {
                 [void](Stop-Wv2RunningProcesses -Mode $(if ($ForceClose) { 'force' } else { 'graceful' }) -TimeoutSec 8)
             }
+            # 先还原封堵（策略/ACL/服务），再删运行时；-KeepBlocking 则保留（卸了也不让 Edge 回来）
+            if (-not $KeepBlocking) {
+                if ($UndoPath -and (Test-Path -LiteralPath $UndoPath)) {
+                    Undo-Wv2Optimize -UndoPath $UndoPath -WhatIf:$WhatIf
+                } else {
+                    Undo-Wv2Optimize -All -WhatIf:$WhatIf
+                }
+            }
             $obj = Uninstall-Wv2Runtime -InstallRoot $InstallRoot -WhatIf:$WhatIf
             $obj.action = 'uninstall'
-            $obj.logPath = $script:Wv2LogFile
-            if ($UndoPath -and (Test-Path -LiteralPath $UndoPath)) {
-                Undo-Wv2Optimize -UndoPath $UndoPath -WhatIf:$WhatIf
-            }
+            $obj | Add-Member -NotePropertyName keptBlocking -NotePropertyValue ([bool]$KeepBlocking) -Force
             Write-ResultAndExit -ResultObject $obj -Code 0
         }
 
@@ -450,6 +471,30 @@ try {
             $obj.installedPath = $root
             $obj | Add-Member -NotePropertyName removedEntries -NotePropertyValue @($removed) -Force
             Write-SimpleOut -Path $SimpleOut -Pairs @{ status = 'ok'; removed = @($removed).Count; root = $root }
+            Write-ResultAndExit -ResultObject $obj -Code 0
+        }
+
+        'Purge' {
+            # 清掉机器上"官方"的 WebView2 运行时（首次安装前用）。失败也不报错退出：
+            # 清不掉官方不代表我们不能装，只是会留下官方条目。
+            if (-not (Test-Wv2Admin) -and -not $WhatIf) {
+                $obj = New-Wv2Result -Action 'purge'
+                $obj.errors = @('需要管理员权限')
+                Write-Wv2Log '需要管理员权限' 'err'
+                Write-ResultAndExit -ResultObject $obj -Code 40
+            }
+            $pr = Invoke-Wv2PurgeOfficial -InstallRoot $InstallRoot -WhatIf:$WhatIf
+            $obj = New-Wv2Result -Action 'purge'
+            $obj.status = 'ok'
+            $obj | Add-Member -NotePropertyName purgedOfficial -NotePropertyValue $pr.status -Force
+            $obj | Add-Member -NotePropertyName purgeMethod -NotePropertyValue $pr.method -Force
+            $obj | Add-Member -NotePropertyName removedEntries -NotePropertyValue @($pr.removedEntries) -Force
+            $obj | Add-Member -NotePropertyName removedDirs -NotePropertyValue @($pr.removedDirs) -Force
+            Write-SimpleOut -Path $SimpleOut -Pairs @{
+                status  = 'ok'
+                purged  = $pr.status
+                method  = $pr.method
+            }
             Write-ResultAndExit -ResultObject $obj -Code 0
         }
 

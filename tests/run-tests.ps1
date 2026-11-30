@@ -114,6 +114,27 @@ Test-Case 'A15 [Code] 里的 GetDateTimeString 参数类型正确（传空串会
     }
 }
 
+Test-Case 'A16 安装器：ssInstall 先清官方（/PURGE 默认开），卸载默认还原封堵' {
+    $iss = Get-Content -LiteralPath (Join-Path $repoRoot 'build\installer\webview2-lite.iss') -Raw
+    Assert-True ($iss -match "ParamBool\('PURGE',\s*True\)") '默认执行清理（/PURGE=0 才跳过）'
+    Assert-True ($iss -match 'procedure RunPurgeOfficial') '有清理官方运行时过程'
+    $body = $iss.Substring($iss.IndexOf('if CurStep = ssInstall then'))
+    $purgeIdx = $body.IndexOf('RunPurgeOfficial;')
+    Assert-True ($purgeIdx -ge 0) 'ssInstall 里调用清理'
+    Assert-True ($purgeIdx -lt $body.IndexOf('EnsureProbe;')) '清理必须在探测之前（也就是铺文件之前）'
+
+    # [Files] 必须有 purge 需要的临时条目，否则 ssInstall 阶段找不到脚本
+    foreach ($n in 'wv2lite.ps1', 'build\lib\*.ps1', 'profiles\lite.json') {
+        Assert-True ($iss -match [regex]::Escape($n)) ('[Files] 应含临时条目：' + $n)
+    }
+    Assert-True ($iss -match 'dontcopy') '临时条目要标 dontcopy'
+
+    # 卸载：CLI 默认还原（-All），安装器不该再传 -UndoPath 只还原一份
+    $cli = Get-Content -LiteralPath (Join-Path $repoRoot 'tools\wv2lite.ps1') -Raw
+    Assert-True ($cli -match 'Undo-Wv2Optimize -All') '卸载默认按历史倒序还原'
+    Assert-True ($cli -match '\[switch\]\$KeepBlocking') '提供 -KeepBlocking 保留封堵'
+}
+
 Test-Case 'A5 安装器脚本：注册"程序和功能"卸载项、兼容原版 /UPDATE 与 /EDGECORE 参数' {
     $iss = Get-Content -LiteralPath (Join-Path $repoRoot 'build\installer\webview2-lite.iss') -Raw
     Assert-True ($iss -match '(?m)^AppId=\{\{') 'AppId 固定（卸载项身份）'
@@ -226,6 +247,60 @@ Write-Host "`n=== B 构造级（假包，不碰真机） ===" -ForegroundColor C
 
 $fixtureRoot = Join-Path $env:TEMP ('wv2-fixture-' + [guid]::NewGuid().ToString('n'))
 $fixtureVer = '9.9.9.9'
+
+Test-Case 'B13 清理官方：没装过我们的机器报 absent，装过则 skipped-self' {
+    $r = Invoke-Wv2PurgeOfficial -WhatIf
+    Assert-True (@('absent', 'skipped-self') -contains $r.status) ('实际：' + $r.status)
+    if ($r.status -eq 'skipped-self') { Assert-True ($null -eq $r.method -or $r.method -eq '') '自我保护时不应有动作' }
+}
+
+Test-Case 'B14 清理官方：发现官方卸载器时走 official-uninstaller，且 -WhatIf 不动磁盘' {
+    $root = Join-Path $env:TEMP ('wv2purge-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
+    try {
+        $ver = Join-Path $root '999.0.0.1'
+        $installer = Join-Path $ver 'Installer'
+        New-Item -ItemType Directory -Force -Path $installer | Out-Null
+        [IO.File]::WriteAllBytes((Join-Path $installer 'setup.exe'), [byte[]](1..64))
+        [IO.File]::WriteAllBytes((Join-Path $ver 'msedge.dll'), [byte[]](1..64))
+
+        $r = Invoke-Wv2PurgeOfficial -InstallRoot $root -Force -WhatIf
+        Assert-Equal 'purged' $r.status '应判定为"有官方运行时"'
+        Assert-Equal 'official-uninstaller' $r.method '应优先用官方卸载器'
+        Assert-True (Test-Path -LiteralPath (Join-Path $installer 'setup.exe')) '-WhatIf 不能真删'
+        Assert-True (Test-Path -LiteralPath (Join-Path $ver 'msedge.dll')) '-WhatIf 不能真删'
+    } finally {
+        Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Test-Case 'B15 撤销记录按时间倒序；-All 能一路还原到最早一份' {
+    $dir = Join-Path $env:TEMP ('wv2undo-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
+    try {
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $old = Join-Path $dir 'undo-old.json'
+        $new = Join-Path $dir 'undo-new.json'
+        foreach ($pair in @(@{ p = $old; name = 'UpdateDefault'; v = '1' }, @{ p = $new; name = 'UpdateDefault'; v = '0' })) {
+            $obj = [pscustomobject]@{
+                schemaVersion = 1
+                services = @(); tasks = @(); dirs = @(); regvalues = @()
+                policies = @([pscustomobject]@{ view = '64'; name = $pair.name; existed = $true; value = [int]$pair.v })
+            }
+            Write-Wv2Json -Path $pair.p -Object $obj
+        }
+        (Get-Item -LiteralPath $old).LastWriteTime = (Get-Date).AddMinutes(-10)
+        (Get-Item -LiteralPath $new).LastWriteTime = (Get-Date)
+
+        $files = @(Get-Wv2UndoFiles -UndoDir $dir)
+        Assert-Equal 2 $files.Count '应列出两份'
+        Assert-Equal 'undo-new.json' $files[0].Name '第一份应是最新的'
+
+        # -All 在 WhatIf 下只打计划，不应抛异常
+        Undo-Wv2Optimize -All -UndoDir $dir -WhatIf
+        Assert-True $true '应能走完（不抛异常）'
+    } finally {
+        Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
 
 Test-Case 'B1 用假 Edge 载荷构造 zip → 取 29 文件 → 报告与校验和齐备' {
     New-Item -ItemType Directory -Force -Path $fixtureRoot | Out-Null

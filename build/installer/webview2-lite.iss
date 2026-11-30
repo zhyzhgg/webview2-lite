@@ -1,4 +1,4 @@
-; ============================================================================
+﻿; ============================================================================
 ;  webview2-lite · 安装器脚本（Inno Setup 6）
 ;  由 build.ps1 调用：
 ;    ISCC.exe /DMyVersion=158.0.4370.45 /DPayloadDir=... /DRepoRoot=... /DOutDir=...
@@ -62,6 +62,10 @@ Source: "{#RepoRoot}\build\lib\*.ps1"; DestDir: "{app}\litesetup\lib"; Flags: ig
 Source: "{#RepoRoot}\build\profiles\lite.json"; DestDir: "{app}\litesetup\profiles"; Flags: ignoreversion
 ; 向导页阶段就要探测，但那时 {app} 还没铺下来 → 单独临时释放
 Source: "{#RepoRoot}\tools\wv2probe.ps1"; DestDir: "{tmp}"; Flags: dontcopy solidbreak
+; ssInstall 阶段要先"清掉官方运行时"，那时 {app} 也还没铺下来 → 同样临时释放
+Source: "{#RepoRoot}\tools\wv2lite.ps1"; DestDir: "{tmp}"; Flags: dontcopy solidbreak
+Source: "{#RepoRoot}\build\lib\*.ps1"; DestDir: "{tmp}\lib"; Flags: dontcopy
+Source: "{#RepoRoot}\build\profiles\lite.json"; DestDir: "{tmp}\profiles"; Flags: dontcopy
 
 [UninstallRun]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\litesetup\wv2lite.ps1"" -Action Uninstall -Close -Quiet"; Flags: runhidden waituntilterminated; RunOnceId: "Wv2LiteUninstall"
@@ -80,7 +84,7 @@ var
   DetHosts, DetServices, DetRegistered, DetInstalled, DetEdgeVer, DetLastMode, DetLastVersion,
   DetPortableRoot, DetPortableVer: String;
   RepairMode: Boolean;
-  ProbeStarted, ProbeDone, UpToDateOnly: Boolean;
+  ProbeStarted, ProbeDone, PurgeRan, UpToDateOnly: Boolean;
 
 { ---------------- 小工具（必须定义在使用之前） ---------------- }
 function Pick(const Cond: Boolean; const A, B: String): String;
@@ -202,6 +206,46 @@ begin
   ForceDirectories(ExtractFileDir(Path));
   SaveStringToFile(Path, GetDateTimeString('hh:nn:ss', '-', ':') + '  ' + Msg + #13#10, True);
 end;
+
+{ 装文件之前先把机器上"官方"的 WebView2 清掉：
+  官方卸载器会删共享的 Application 目录，跑在我们铺文件之后会把刚铺的东西一起带走 }
+procedure RunPurgeOfficial;
+var
+  Tmp, Params, OutIni: String;
+  Code, I: Integer;
+  Libs: TArrayOfString;
+begin
+  if PurgeRan then Exit;
+  PurgeRan := True;
+  if not ParamBool('PURGE', True) then
+  begin
+    TimingLog('purge: 按 /PURGE=0 跳过');
+    Exit;
+  end;
+
+  Tmp := ExpandConstant('{tmp}');
+  OutIni := Tmp + '\wv2purge.ini';
+  DeleteFile(OutIni);
+  try
+    ExtractTemporaryFile('wv2lite.ps1');
+    Libs := ['Common.ps1', 'Payload.ps1', 'Guard.ps1', 'Optimize.ps1', 'Install.ps1', 'Link.ps1'];
+    for I := 0 to GetArrayLength(Libs) - 1 do ExtractTemporaryFile(Libs[I]);
+    ExtractTemporaryFile('lite.json');
+  except
+    TimingLog('purge: 抽取临时脚本失败，跳过');
+    Exit;
+  end;
+
+  Params := '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + Tmp + '\wv2lite.ps1"' +
+            ' -Action Purge -LibDir "' + Tmp + '" -SimpleOut "' + OutIni + '" -Quiet';
+  if Exec('powershell.exe', Params, '', SW_HIDE, ewWaitUntilTerminated, Code) then
+    TimingLog('purge: 退出码 ' + IntToStr(Code) + '，结果 ' +
+              GetIniString('result', 'purged', '?', OutIni) + '（方式 ' +
+              GetIniString('result', 'method', '?', OutIni) + '）')
+  else
+    TimingLog('purge: 启动 powershell 失败');
+end;
+
 
 { ---------------- 向导页阶段探测 ---------------- }
 { 后台启动探测：不在界面线程里等 PowerShell 跑完 }
@@ -627,6 +671,8 @@ begin
   { 静默模式不会走 NextButtonClick，这里补一次探测与"已是最新"判断（在复制文件之前） }
   if CurStep = ssInstall then
   begin
+    { 必须先清官方、再铺文件（顺序反了会被官方卸载器连坐） }
+    RunPurgeOfficial;
     EnsureProbe;
     if WizardSilent then
     begin

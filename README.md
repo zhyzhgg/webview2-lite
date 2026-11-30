@@ -12,7 +12,7 @@
 | 安装/更新 | 铺到 `%ProgramFiles(x86)%\Microsoft\EdgeWebView\Application\<ver>`，写 `EdgeUpdate\Clients\{F3017226}`，注册「程序和功能」卸载项 |
 | 联动去重 | `-Action Link`：把 29 个文件做成指向便携 Edge 同版本的硬链接（同卷前提），空间从 520.6 MiB 降到约 5.5 MiB |
 | 更新封堵 | 服务/计划任务/策略/目录 ACL 四层（+EdgeCore），让更新器没法把运行时装回完整版 |
-| 维护 | `-Action Clean`（清旧版本目录）、`-Action Tidy`（清别人的死卸载项与孤儿卸载器文件） |
+| 维护 | `-Action Clean`（清旧版本目录）、`-Action Tidy`（清别人的死卸载项与孤儿卸载器文件）、`-Action Purge`（清机器上的官方运行时） |
 
 完整开关、退出码、结果 JSON 见 [`docs/集成契约.md`](docs/集成契约.md)。
 
