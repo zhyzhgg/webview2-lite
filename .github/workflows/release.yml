@@ -1,12 +1,10 @@
 name: release
 
 on:
-  # 每天自动跟版（只跟上游 Edge Stable；解析步骤只读 channels.stable，
-  # 兜底的 Releases API 也只认 edge-stable-portable-x64_* 的 tag，dev/canary 一律忽略）。
-  # 已发布过同一版本时"判断 Release 是否存在"那步会 skip 掉其余步骤，所以日常跑几乎不花时间。
-  # 01:00 UTC = 09:00 CST；想改时间就改这行 cron。
-  schedule:
-    - cron: '0 1 * * *'
+  # 只手动触发（2026-11-30 按用户要求关掉每日自动跟版）。
+  # 需要按计划自动跑时，把下面两行取消注释即可：
+  # schedule:
+  #   - cron: '0 1 * * *'
   workflow_dispatch:
     inputs:
       version:
