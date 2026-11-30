@@ -1,0 +1,184 @@
+name: inbox-watch
+
+# 纯云端巡检：读 GitHub 托管 runner（windows-2025 = Server 2025，26100 分支）自带的
+# C:\Windows\System32\Microsoft-Edge-WebView\<ver>.manifest，拿到 OS inbox 组件的 Edge 版本，
+# 与我们已发布的版本比较；runner 更新时开一条 Issue 通知，**不自动构建**。
+#
+# 时间锚：每周六 01:00 UTC = 09:00 CST，正好"补丁星期二 +4 天"，
+# 与本机 DeferQualityUpdatesPeriodInDays=4 的推迟对齐。
+#
+# 通知机制：Issue 由 GITHUB_TOKEN 创建；通知由订阅驱动 —— 仓库页
+# Watch → Custom → 勾选 Issues（另有 assignee + 正文 @提及 兜底）。
+
+on:
+  schedule:
+    - cron: '0 1 * * 6'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: '强制发一条测试通知（忽略版本比较与去重，用于验证邮件链路）'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: inbox-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: windows-2025
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      OWNER: ${{ github.repository_owner }}
+    steps:
+      - name: 读 runner 自带的 inbox 版本
+        id: inbox
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+          $build = "$($cv.CurrentBuildNumber).$($cv.UBR)"
+          Write-Host "runner OS   : $($cv.ProductName) / $($cv.DisplayVersion) build $build"
+
+          $dir = 'C:\Windows\System32\Microsoft-Edge-WebView'
+          $ver = ''
+          if (-not (Test-Path -LiteralPath $dir)) {
+              Write-Host '::warning::runner 上不存在 inbox 目录（镜像可能变了），本次跳过'
+          } else {
+              $mf = @(Get-ChildItem -LiteralPath $dir -Filter '*.manifest' -ErrorAction SilentlyContinue)
+              if ($mf.Count -ne 1) {
+                  Write-Host "::warning::manifest 数量异常（$($mf.Count)），本次跳过"
+              } else {
+                  $ver  = $mf[0].BaseName
+                  $stat = Get-ChildItem -LiteralPath $dir -Recurse -File -ErrorAction SilentlyContinue |
+                          Measure-Object Length -Sum
+                  Write-Host "inbox Edge  : $ver  ($($stat.Count) 文件 / $([math]::Round($stat.Sum/1MB)) MiB)"
+                  "files=$($stat.Count)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+                  "mib=$([math]::Round($stat.Sum/1MB))" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+                  "product=$($cv.ProductName) $($cv.DisplayVersion)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+                  "build=$build" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+              }
+          }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: 读我们已发布的版本
+        id: published
+        shell: pwsh
+        run: |
+          $tag = gh release view --repo $env:REPO --json tagName --jq '.tagName' 2>$null
+          if (-not $tag) { $tag = '' }
+          $ver = ($tag -replace '^v', '')
+          Write-Host "已发布 tag : '$tag' → 版本 '$ver'"
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: 比较并决定是否通知
+        id: decide
+        shell: pwsh
+        run: |
+          $runner = '${{ steps.inbox.outputs.version }}'
+          $pub    = '${{ steps.published.outputs.version }}'
+          $force  = '${{ inputs.force }}'
+
+          $notify = $false
+          $why = ''
+          if (-not $runner) {
+              $why = 'runner 上读不到版本，跳过'
+          } elseif ($force -eq 'true') {
+              $notify = $true; $why = '强制测试'
+          } elseif (-not $pub) {
+              $notify = $true; $why = '尚无已发布版本'
+          } else {
+              try {
+                  $a = [version]$runner; $b = [version]$pub
+                  if ($a -gt $b)      { $notify = $true; $why = "runner $runner > 已发布 $pub" }
+                  elseif ($a -lt $b)  { $why = "runner $runner < 已发布 $pub（镜像滞后，跳过）" }
+                  else                { $why = "版本一致（$runner），无需通知" }
+              } catch {
+                  if ($runner -ne $pub) { $notify = $true; $why = "版本号不可解析但字符串不同：$runner vs $pub" }
+                  else { $why = "版本一致（$runner）" }
+              }
+          }
+          Write-Host "决定: notify=$notify ($why)"
+          "notify=$($notify.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "why=$why" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: 查上游是否有同名包
+        id: upstream
+        if: steps.decide.outputs.notify == 'true'
+        shell: pwsh
+        run: |
+          $ver = '${{ steps.inbox.outputs.version }}'
+          $hit = ''
+          try {
+              $rels = gh api "repos/bibicadotnet/edge-portable-chrome-next-mini/releases?per_page=100" |
+                      ConvertFrom-Json
+              foreach ($r in $rels) {
+                  foreach ($a in $r.assets) { if ($a.name -like "*$ver*") { $hit = $a.name; break } }
+                  if ($hit) { break }
+              }
+          } catch { Write-Host "::warning::查询上游失败：$($_.Exception.Message)" }
+          if ($hit) { Write-Host "上游找到了：$hit" } else { Write-Host '上游最近 100 个 Release 里没找到该版本' }
+          "asset=$hit" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: 去重后开 Issue
+        if: steps.decide.outputs.notify == 'true'
+        shell: pwsh
+        run: |
+          $ver   = '${{ steps.inbox.outputs.version }}'
+          $force = '${{ inputs.force }}'
+          $run   = $env:GITHUB_SERVER_URL + '/' + $env:REPO + '/actions/runs/' + $env:GITHUB_RUN_ID
+          $title = "inbox WebView 已更新到 $ver"
+          if ($force -eq 'true') { $title = "[测试] $title" }
+
+          $open = @()
+          try {
+              $open = @(gh issue list --repo $env:REPO --state open --label inbox-update --limit 100 `
+                          --json number,title | ConvertFrom-Json)
+          } catch { Write-Host "::warning::列 Issue 失败：$($_.Exception.Message)" }
+          $dup = @($open | Where-Object { $_.title -like "*$ver*" })
+          if ($dup.Count -gt 0) {
+              Write-Host "已存在未关闭的同类 Issue #$($dup[0].number)，本次跳过（不重复打扰）"
+              exit 0
+          }
+
+          gh label create inbox-update --repo $env:REPO --color 1D76DB `
+              --description "OS inbox WebView 版本变更巡检" 2>$null | Out-Null
+
+          $asset = '${{ steps.upstream.outputs.asset }}'
+          if (-not $asset) { $asset = '_上游最近 100 个 Release 里没找到_' }
+
+          $lines = @(
+              '## 巡检结果'
+              ''
+              '| 项 | 值 |'
+              '| --- | --- |'
+              "| runner inbox 版本 | **$ver** |"
+              "| runner 系统 | $('${{ steps.inbox.outputs.product }}')（build $('${{ steps.inbox.outputs.build }}')） |"
+              "| 组件体积 | $('${{ steps.inbox.outputs.files }}') 文件 / $('${{ steps.inbox.outputs.mib }}') MiB |"
+              "| 我们已发布 | $('${{ steps.published.outputs.version }}') |"
+              "| 判定 | $('${{ steps.decide.outputs.why }}') |"
+              "| 上游同名包 | $asset |"
+              ''
+              '## 下一步（手动）'
+              ''
+              '需要就触发构建：'
+              ''
+              '    gh workflow run release.yml -f version=' + $ver
+              ''
+              '构建完成后本 Issue 可关闭。'
+              ''
+              '> 巡检每周六 09:00（CST）执行，锚定「补丁星期二 +4 天」，与本地更新推迟（4 天）对齐。'
+              "> 本次运行：$run"
+              ''
+              "@$env:OWNER"
+          )
+          $body = $lines -join "`r`n"
+
+          $argv = @('issue','create','--repo',$env:REPO,'--title',$title,'--label','inbox-update','--body',$body)
+          if ($env:OWNER) { $argv += @('--assignee',$env:OWNER) }
+          & gh @argv
