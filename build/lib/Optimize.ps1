@@ -487,6 +487,8 @@ function Invoke-Wv2Optimize {
         }
     }
 
+    # 非 -WhatIf 时上面已经算过一次 $state，直接复用（省一次全量探测：服务+任务+策略+ACL）
+    if (-not $WhatIf) { return [pscustomobject]@{ changes = $changes; undo = @($undo); state = $state } }
     return [pscustomobject]@{ changes = $changes; undo = @($undo); state = (Get-Wv2OptimizeState) }
 }
 

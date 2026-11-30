@@ -27,7 +27,6 @@ param(
     [string]$IsccPath,
     [string]$RepoSlug = $env:GITHUB_REPOSITORY,
     [switch]$WithHash,
-    [switch]$KeepStage
 )
 
 $libDir = Join-Path $PSScriptRoot 'lib'
