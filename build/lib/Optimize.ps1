@@ -195,17 +195,16 @@ function Get-Wv2OptimizeState {
     })
 
     $edgeCore = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft\EdgeCore'
-    # 写入时两个视图都写，读取也要两个都看，否则 64 视图被改回也不会报欠账
-    $blockVal = $null
+    # 写入时两个视图都写，所以达标要求"两个视图都是 1"：任一视图被改回都要报欠账
+    $blockVals = @{}
     foreach ($v in '32', '64') {
         $k = Open-Wv2RegKey -View $v -Key 'SOFTWARE\Microsoft\EdgeUpdate'
-        if (-not $k) { continue }
-        try {
-            $v32 = $k.GetValue('DoNotUpdateToEdgeWithChromium', $null)
-            if ($null -ne $v32 -and [int]$v32 -eq 1) { $blockVal = 1; break }
-            if ($null -eq $blockVal) { $blockVal = $v32 }
-        } finally { $k.Close() }
+        if (-not $k) { $blockVals[$v] = $null; continue }
+        try { $blockVals[$v] = $k.GetValue('DoNotUpdateToEdgeWithChromium', $null) } finally { $k.Close() }
     }
+    $blockBadViews = @($blockVals.Keys | Where-Object { $null -eq $blockVals[$_] -or [int]$blockVals[$_] -ne 1 } | Sort-Object)
+    $blockOk = ($blockBadViews.Count -eq 0)
+    $blockVal = if ($blockOk) { 1 } else { $blockVals['32'] }
 
     # 两组目标分开算：
     #   frozen  = 「把 WebView2 冻在已装版本、不让更新器覆盖」——这是本项目的主目标
@@ -246,7 +245,9 @@ function Get-Wv2OptimizeState {
 
     $edgeCoreExists = Test-Path -LiteralPath $edgeCore
     if ($edgeCoreExists) { [void]$pendingEdge.Add("EdgeCore 目录仍存在：$edgeCore") }
-    if ($null -eq $blockVal -or [int]$blockVal -ne 1) { [void]$pendingEdge.Add('DoNotUpdateToEdgeWithChromium 未设为 1') }
+    if (-not $blockOk) {
+        [void]$pendingEdge.Add('DoNotUpdateToEdgeWithChromium 未设为 1（视图 ' + ($blockBadViews -join '/') + '）')
+    }
 
     return [pscustomobject]@{
         services      = @($services)

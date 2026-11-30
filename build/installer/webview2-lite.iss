@@ -329,6 +329,9 @@ begin
     else if C = #10 then Result := Result + '\n'
     else if C = #9 then Result := Result + '\t'
     else if Ord(C) < 32 then Result := Result + ' '
+    { SaveStringToFile 按系统 ANSI(GBK) 落盘（本机实测：中文写成 d6d0cec4），
+      所以非 ASCII 一律转成 \uXXXX：既保证 JSON 合法，也不依赖文件编码 }
+    else if Ord(C) > 126 then Result := Result + '\u' + Format('%.4x', [Ord(C)])
     else Result := Result + C;
   end;
 end;
@@ -550,8 +553,6 @@ begin
   else
     LblRunning.Caption := '未检测到正在使用 WebView2 的程序';
   ChkClose.Visible := DetRunning > 0;
-  ChkClose.Checked := DetRunning > 0;
-  ChkEdgeCore.Checked := (EffectiveEdgeCore = 'auto') and (DetEdgeCore = 1);
   ChkEdgeCore.Enabled := (DetEdgeCore = 1) and (DetEdge = 0);
   if DetEdge = 1 then
     LblEdgeCoreHint.Caption := '检测到原版 Edge（' + DetEdgeVer + '），EdgeCore 保留不动'
@@ -559,18 +560,20 @@ begin
     LblEdgeCoreHint.Caption := '删除系统 Edge 遗留的 EdgeCore 目录'
   else
     LblEdgeCoreHint.Caption := '这台电脑上没有 EdgeCore 文件夹，不用删';
-  ChkBlockEdge.Checked := ParamBool('BLOCKEDGE', DetLastBlockEdge <> 0);
-  ChkHarden.Checked := ParamBool('HARDEN', EffectiveHarden);
   { 只有探测到"同版本便携 Edge"时才提供联动选项 }
   ChkLink.Visible := (DetPortableVer = MyVer);
   ChkLink.Enabled := (DetPortableVer = MyVer);
-  ChkLink.Checked := (DetPortableVer = MyVer);
 
-  { 单选框是探测前建的（那时 DetEdge=0，默认选中"删除"），首次刷新时按最终判定同步一次，
-    只在第一次做，用户手动改过之后不再覆盖 }
+  { 控件的"选中状态"只在首次刷新（探测结果刚出来）时初始化一次：
+    之后用户可能手动改过，点"上一步→下一步"回来不能再覆盖回去 }
   if not OptSynced then
   begin
     OptSynced := True;
+    ChkClose.Checked := DetRunning > 0;
+    ChkEdgeCore.Checked := (EffectiveEdgeCore = 'auto') and (DetEdgeCore = 1);
+    ChkBlockEdge.Checked := ParamBool('BLOCKEDGE', DetLastBlockEdge <> 0);
+    ChkHarden.Checked := ParamBool('HARDEN', EffectiveHarden);
+    ChkLink.Checked := (DetPortableVer = MyVer);
     case EffectiveOptMode of
       'disable': RdoDisable.Checked := True;
       'keep', 'none': RdoKeep.Checked := True;
@@ -744,6 +747,8 @@ begin
   ResultPath := Param('RESULT', '');
   if ResultPath <> '' then
   begin
+    { 父目录不存在时 CopyFile 会静默失败，结果 JSON 就没了 }
+    ForceDirectories(ExtractFileDir(ResultPath));
     if FileExists(ExpandConstant('{tmp}\wv2install-result.json')) then
       CopyFile(ExpandConstant('{tmp}\wv2install-result.json'), ResultPath, False)
     else

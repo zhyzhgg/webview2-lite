@@ -75,7 +75,8 @@ function Invoke-BuildOnly {
         $res = Expand-Wv2Payload -Source $src -Profile $profile -OutDir $stageDir -SkipHash:(-not $WithHash)
     } finally {
         # 源 zip 是 OpenRead 打开的：不释放会一直锁着源文件（同一会话里再次构建会失败）
-        if ($src.Archive) { try { $src.Archive.Dispose() } catch { } }
+        # 目录模式的源对象没有 Archive 属性，StrictMode 2.0 下直接点取会抛
+        if (Get-Wv2Prop $src 'Archive') { try { $src.Archive.Dispose() } catch { } }
     }
     Write-Wv2Log ("已取 {0} 个文件 / {1}" -f $res.FileCount, (Format-Wv2Size $res.TotalBytes)) 'ok'
 

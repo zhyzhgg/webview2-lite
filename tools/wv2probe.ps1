@@ -58,13 +58,6 @@ try {
     $kv.running = $count
     $kv.hosts = (($groups.GetEnumerator() | Sort-Object Value -Descending | ForEach-Object { "$($_.Key)($($_.Value))" }) -join ';')
 
-    # ---- 已注册版本（HKLM 32 视图；官方文档的两个检测位置之一）----
-    $clientKey = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
-    try {
-        $pv = (Get-ItemProperty -LiteralPath $clientKey -ErrorAction Stop).pv
-        if ($pv) { $kv.registered = [string]$pv }
-    } catch { }
-
     # ---- 已装版本目录（取最高版本号；没有就空）----
     try {
         $verDir = Get-ChildItem -LiteralPath $appRoot -Directory -ErrorAction SilentlyContinue |
@@ -75,6 +68,7 @@ try {
 
     # ---- 上次安装选项（mode/version/harden/edgecore/blockedge）----
     # 文件是无 BOM UTF-8，5.1 默认按 GBK 读会把中文路径读坏 → 显式 -Encoding UTF8
+    $edgerootFromIni = ''
     try {
         $lastIni = Join-Path $env:ProgramData 'webview2-lite\last-options.ini'
         if (Test-Path -LiteralPath $lastIni) {
@@ -86,6 +80,7 @@ try {
                     $kv.lastedgecore = if ($matches[1] -eq 'auto') { 1 } else { 0 }
                 }
                 elseif ($line -match '^\s*blockedge\s*=\s*(\d)\s*$') { $kv.lastblockedge = [int]$matches[1] }
+                elseif ($line -match '^\s*edgeroot\s*=\s*(.+)$') { $edgerootFromIni = $matches[1].Trim() }
             }
         }
     } catch { }
@@ -130,6 +125,7 @@ try {
     $pv = $null
     $ck = $base.OpenSubKey($clientKey)
     if ($ck) { $pv = $ck.GetValue('pv', $null); $ck.Close() }
+    if ($pv) { $kv.registered = [string]$pv }
     # 系统 Edge 是否还在（决定 EdgeCore 去留与"删除/只禁用"的默认值）
     $edgeKey = 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{56EB18F8-B008-4CBD-B6D2-8C97FE7E9062}'
     $ek = $base.OpenSubKey($edgeKey)
@@ -144,12 +140,7 @@ try {
 
     # 便携 Edge：先看上次记住的路径，再从系统盘顶层目录里找 <根>[\<子>]\Edge\<ver>\msedge.dll
     $candRoots = New-Object System.Collections.ArrayList
-    $lastIni0 = Join-Path $env:ProgramData 'webview2-lite\last-options.ini'
-    if (Test-Path -LiteralPath $lastIni0) {
-        foreach ($line in (Get-Content -LiteralPath $lastIni0 -Encoding UTF8 -ErrorAction SilentlyContinue)) {
-            if ($line -match '^\s*edgeroot\s*=\s*(.+)$') { [void]$candRoots.Add($matches[1].Trim()); break }
-        }
-    }
+    if ($edgerootFromIni) { [void]$candRoots.Add($edgerootFromIni) }
     foreach ($d in (Get-ChildItem -LiteralPath ($env:SystemDrive + '\') -Directory -ErrorAction SilentlyContinue |
                     Where-Object { $_.Name -match 'Edge|App|Apps|Portable|Tools' })) {
         [void]$candRoots.Add($d.FullName)

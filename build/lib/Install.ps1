@@ -185,7 +185,7 @@ function Set-Wv2LastEdgeRoot {
     $path = Join-Path $script:Wv2StateDir 'last-options.ini'
     if (-not (Test-Path -LiteralPath $path)) { return }
     try {
-        $lines = @(Get-Content -LiteralPath $path -ErrorAction Stop)
+        $lines = @(Get-Content -LiteralPath $path -Encoding UTF8 -ErrorAction Stop)
         $out = New-Object System.Collections.ArrayList
         $done = $false
         foreach ($line in $lines) {
@@ -369,7 +369,7 @@ function Invoke-Wv2PurgeOfficial {
       .OUTPUTS
         status = absent | purged | skipped-self | skipped-inuse | failed
     #>
-    param([string]$InstallRoot, [switch]$Force, [switch]$WhatIf)
+    param([string]$InstallRoot, [switch]$Force, [switch]$SkipRegistry, [switch]$WhatIf)
     # @() 是定长数组，.Add() 会抛 "Collection was of a fixed size"（PS 5.1 同样）→ 用 ArrayList 收集
     $entriesOut = New-Object System.Collections.ArrayList
     $dirsOut = New-Object System.Collections.ArrayList
@@ -490,6 +490,7 @@ function Invoke-Wv2PurgeOfficial {
     # 2) 手动清理
     $result.method = 'manual'
     foreach ($e in $official) {
+        if ($SkipRegistry) { Write-Wv2Log ("跳过注册表改动（-SkipRegistry）：{0}" -f $e.key) ; continue }
         if ($WhatIf) { Write-Wv2Log ("[计划] 删除官方卸载条目：{0}（视图 {1}）" -f $e.displayName, $e.view) ; continue }
         try { Remove-Wv2UninstallEntry -View $e.view -Key $e.key; Write-Wv2Log ("已删除卸载条目：{0}" -f $e.key) 'ok'; [void]$entriesOut.Add($e.key) }
         catch { Write-Wv2Log ("删卸载条目失败：{0}" -f $_.Exception.Message) 'warn'; [void]$errsOut.Add($_.Exception.Message) }
@@ -522,7 +523,7 @@ function Invoke-Wv2PurgeOfficial {
         }
     }
 
-    if (-not $WhatIf) {
+    if (-not $WhatIf -and -not $SkipRegistry) {
         # 三个位置（HKLM 32/64 视图 + HKCU）的 Clients/ClientState 一起清，随后由我们写自己的
         try { Remove-Wv2ClientRegistry } catch { }
     }

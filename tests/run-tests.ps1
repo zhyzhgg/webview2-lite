@@ -147,6 +147,38 @@ Test-Case 'A19 [Files] 里临时抽取条目必须排在载荷之前（固实压
     Assert-True ($firstDontcopy -lt $payload) '临时条目必须排在载荷之前（否则抽脚本要先把 187 MB 解完）'
 }
 
+Test-Case 'A20 本轮回归点：目录模式构建 / JSON 非 ASCII 转义 / 复选框不被重置 / 双视图判定' {
+    # build.ps1：目录模式的源对象没有 Archive 属性，之前 StrictMode 下必崩
+    $build = Get-Content -LiteralPath (Join-Path $repoRoot 'build\build.ps1') -Raw
+    Assert-True ($build.Contains("Get-Wv2Prop `$src 'Archive'")) 'build.ps1 取 Archive 必须走 Get-Wv2Prop'
+
+    # .iss：JSON 里非 ASCII 转 \uXXXX（SaveStringToFile 按 GBK 落盘）
+    $iss = Get-Content -LiteralPath (Join-Path $repoRoot 'build\installer\webview2-lite.iss') -Raw
+    Assert-True ($iss.Contains('Ord(C) > 126')) 'JSON 转义要处理非 ASCII'
+    Assert-True ($iss.Contains("Format('%.4x'")) '用 Format 生成 uXXXX（Inno 没有 IntToHex）'
+    Assert-True ($iss.Contains('ForceDirectories(ExtractFileDir(ResultPath))')) '成功路径写结果前要建父目录'
+
+    # .iss：控件选中状态只在首次刷新时设置
+    $opt = $iss.Substring($iss.IndexOf('procedure RefreshOptPage'))
+    $opt = $opt.Substring(0, $opt.IndexOf('procedure InitializeWizard'))
+    $syncIdx = $opt.IndexOf('if not OptSynced then')
+    Assert-True ($syncIdx -ge 0) 'RefreshOptPage 应有 OptSynced 保护'
+    foreach ($chk in 'ChkClose.Checked', 'ChkEdgeCore.Checked', 'ChkBlockEdge.Checked', 'ChkHarden.Checked', 'ChkLink.Checked') {
+        $i = $opt.IndexOf($chk)
+        Assert-True ($i -gt $syncIdx) ($chk + ' 必须在 OptSynced 保护块内（否则上一步/下一步会重置用户选择）')
+    }
+
+    # Optimize：DoNotUpdate 两个视图都要为 1
+    $optps = Get-Content -LiteralPath (Join-Path $repoRoot 'build\lib\Optimize.ps1') -Raw
+    Assert-True ($optps.Contains('blockBadViews')) 'DoNotUpdate 要按"两视图都达标"判定'
+
+    # Purge 要能跳过注册表（测试用）
+    $inst = Get-Content -LiteralPath (Join-Path $repoRoot 'build\lib\Install.ps1') -Raw
+    Assert-True ($inst.Contains('[switch]$SkipRegistry')) 'Invoke-Wv2PurgeOfficial 需要 -SkipRegistry'
+    $tests = Get-Content -LiteralPath (Join-Path $repoRoot 'tests\run-tests.ps1') -Raw
+    Assert-True ($tests.Contains('Invoke-Wv2PurgeOfficial -InstallRoot $root -Force -SkipRegistry')) 'B17 必须带 -SkipRegistry，否则会清真机注册表'
+}
+
 Test-Case 'A18 probe 端到端：七字段必须真的有值（漏赋值曾让安装器判定全失效）' {
     $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $out = Join-Path $env:TEMP ('wv2probe-' + [guid]::NewGuid().ToString('n').Substring(0, 6) + '.ini')
@@ -356,7 +388,7 @@ Test-Case 'B17 清理官方：没有卸载器时走手动清理且不崩（定�
         $ver = Join-Path $root '999.0.0.2'
         New-Item -ItemType Directory -Force -Path $ver | Out-Null
         [IO.File]::WriteAllBytes((Join-Path $ver 'msedge.dll'), [byte[]](1..32))
-        $r = Invoke-Wv2PurgeOfficial -InstallRoot $root -Force      # 故意不给 -WhatIf：要真走手动清理
+        $r = Invoke-Wv2PurgeOfficial -InstallRoot $root -Force -SkipRegistry   # 真跑手动清理，但不许碰真机注册表
         Assert-True (@('purged', 'skipped-inuse', 'failed') -contains $r.status) ('实际：' + $r.status)
         Assert-Equal 'manual' $r.method '没有 setup.exe 时应走手动清理'
         Assert-True (-not (Test-Path -LiteralPath (Join-Path $ver 'msedge.dll'))) '版本目录应被删除'

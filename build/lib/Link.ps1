@@ -70,11 +70,14 @@ function Resolve-Wv2EdgeRootAuto {
         先看上次记住的路径，再扫几个常见位置与各盘的顶层目录；找不到就返回 $null（调用方降级为完整副本）。
     #>
     param([Parameter(Mandatory)][string]$Version, [string]$InstallRoot)
+    # 安装器调用时不会传 -InstallRoot（它只知道 -Link auto），这里必须自己补默认值，
+    # 否则 $wantVol 恒为 $null，同卷优先形同虚设
+    if (-not $InstallRoot) { $InstallRoot = Get-Wv2ApplicationRoot }
     $cands = New-Object System.Collections.Generic.List[string]
 
     $saved = Join-Path $script:Wv2StateDir 'last-options.ini'
     if (Test-Path -LiteralPath $saved) {
-        foreach ($line in (Get-Content -LiteralPath $saved -ErrorAction SilentlyContinue)) {
+        foreach ($line in (Get-Content -LiteralPath $saved -Encoding UTF8 -ErrorAction SilentlyContinue)) {
             if ($line -match '^\s*edgeroot\s*=\s*(.+)$') { $cands.Add($matches[1].Trim()); break }
         }
     }

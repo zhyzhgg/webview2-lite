@@ -241,7 +241,7 @@ try {
             # 可选：铺文件之前先把官方运行时清掉（安装器在 ssInstall 里已单独跑过一次，
             # 这里是为了让面板/脚本走 CLI 时也有同样能力）
             if ($PurgeOfficial -and -not $AlreadyPlaced) {
-                $pr = Invoke-Wv2PurgeOfficial -InstallRoot $InstallRoot -Force:$Force -WhatIf:$WhatIf
+                $pr = Invoke-Wv2PurgeOfficial -InstallRoot $InstallRoot -Force:$Force -SkipRegistry:$SkipRegistry -WhatIf:$WhatIf
                 $obj | Add-Member -NotePropertyName purgedOfficial -NotePropertyValue $pr.status -Force
             }
 
@@ -376,7 +376,7 @@ try {
                 $g = Stop-Wv2RunningProcesses -Mode $(if ($ForceClose) { 'force' } else { 'graceful' }) -TimeoutSec 8
                 if ($g.totalAfter -gt 0) {
                     $obj = New-Wv2Result -Action 'uninstall'
-                    $obj.running = @($g.totalAfter)
+                    $obj.running = @($g.remaining)   # 与其它分支一致：宿主汇总对象数组，不是整数
                     $obj.status = 'failed'
                     $obj.errors = @('仍有程序在使用 WebView2（托盘程序常忽略关闭请求）')
                     $obj | Add-Member -NotePropertyName reason -NotePropertyValue 'running-apps' -Force
@@ -497,7 +497,7 @@ try {
                 Write-Wv2Log '需要管理员权限' 'err'
                 Write-ResultAndExit -ResultObject $obj -Code 40
             }
-            $pr = Invoke-Wv2PurgeOfficial -InstallRoot $InstallRoot -Force:$Force -WhatIf:$WhatIf
+            $pr = Invoke-Wv2PurgeOfficial -InstallRoot $InstallRoot -Force:$Force -SkipRegistry:$SkipRegistry -WhatIf:$WhatIf
             $obj = New-Wv2Result -Action 'purge'
             $obj.status = 'ok'
             $obj | Add-Member -NotePropertyName purgedOfficial -NotePropertyValue $pr.status -Force
