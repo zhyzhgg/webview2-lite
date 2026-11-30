@@ -78,6 +78,17 @@ WebView2Lite-Setup-<ver>-x64.exe /VERYSILENT /RESULT=<json>   静默，结果写
 
 > 想恢复"每天自动跟版"，把 `.github/workflows/release.yml` 里 `schedule:` 那两行的注释去掉即可。
 
+## inbox 版本巡检（纯云端，只通知不构建）
+
+`.github/workflows/inbox-watch.yml` 每周六 09:00（CST，≈补丁星期二 **+4 天**，与本机 4 天的更新推迟对齐）在
+`windows-2025` runner 上读 `C:\Windows\System32\Microsoft-Edge-WebView\*.manifest`，拿到 OS inbox 组件的 Edge 版本：
+
+- 版本 **比我们已发布的新** → 开一条 `inbox-update` Issue（标题带版本号、assignee 是你、正文 @你），**不自动构建**；
+- 版本相同或更旧（runner 镜像滞后）→ 什么都不做；
+- 已存在同版本的未关闭 Issue → 跳过，不重复打扰。
+
+收邮件需要仓库页 **Watch → Custom → 勾选 `Issues`**。想立刻验证链路：`gh workflow run inbox-watch.yml -f force=true`。
+
 ## 目录结构
 
 ```
