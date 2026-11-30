@@ -78,18 +78,24 @@ function Write-Wv2Log {
 function Test-Wv2HardLinkSafe {
     <#
       .SYNOPSIS
-        判断"能不能对这个目录里的文件做 takeown/icacls（夺所有权、改 ACL）"。
+        判断"能不能对这个目录（或文件）做 takeown/icacls（夺所有权、改 ACL）"。
       .DESCRIPTION
         硬链接共享同一个 MFT 记录，属主与 ACL 也随之共享（本机已验证：给 a 加 deny，b 立刻也有）。
         所以如果目录里的文件有别名落在受保护目录（%SystemRoot%、Program Files 等，例如系统组件的
-        WinSxS 投影），对它 takeown/icacls 就等于改写**系统组件**的权限——这是不可接受的副作用。
-        这里抽查少量文件，只要发现别名落在受保护前缀内，就判定"不安全"，调用方应放弃夺权重试。
+        WinSxS 投影），对它 takeown/icacls 就等于改写**系统组件**的权限。
+
+        注意两个坑（都踩过）：
+        1. `fsutil hardlink list` 的输出**包含文件自身路径**，而待删目录本身通常就在 Program Files 下
+           → 必须把"自身目录内的别名"排除，否则永远判不安全、重试形同废掉；
+        2. `fsutil` 输出的是**卷相对路径**（\Windows\...、\Program Files (x86)\...），不带盘符
+           → 比较前要补回盘符。
       .OUTPUTS
         Safe（布尔）/ Reason（不安全原因）/ Aliases（抽查到的别名）
     #>
     param(
         [Parameter(Mandatory)][string]$Path,
         [string[]]$ProtectedPrefix,
+        [string[]]$ExcludePrefix,
         [int]$Sample = 5
     )
     $result = [pscustomobject]@{ Safe = $true; Reason = ''; Aliases = @() }
@@ -99,18 +105,34 @@ function Test-Wv2HardLinkSafe {
         $ProtectedPrefix = @($env:SystemRoot, $env:ProgramFiles, ${env:ProgramFiles(x86)}) |
                            Where-Object { $_ } | Select-Object -Unique
     }
+    # 默认把"正在处理的对象自己"排除掉：它自己的那条别名不算外部硬链
+    if (-not $ExcludePrefix) { $ExcludePrefix = @($Path) }
+    $excl = @($ExcludePrefix | Where-Object { $_ } | ForEach-Object { ([IO.Path]::GetFullPath($_)).TrimEnd('\') })
+
     $files = @(Get-ChildItem -LiteralPath $Path -File -ErrorAction SilentlyContinue | Select-Object -First $Sample)
+    if (-not $files) {
+        # 传进来的就是一个文件
+        $one = Get-Item -LiteralPath $Path -File -ErrorAction SilentlyContinue
+        if ($one) { $files = @($one) }
+    }
+
     foreach ($f in $files) {
         $aliases = @(& fsutil.exe hardlink list $f.FullName 2>&1 | Where-Object { $_ })
         if ($aliases.Count -le 1) { continue }
         $root = ([IO.Path]::GetPathRoot($f.FullName)).TrimEnd('\')
         foreach ($a in $aliases) {
-            # fsutil 输出的是卷相对路径（\Windows\...），补回盘符再比较
             $full = if ($a.StartsWith('\')) { $root + $a } else { $a }
+
+            $isSelf = $false
+            foreach ($e in $excl) {
+                if ($full -ieq $e -or $full.StartsWith($e + '\', [StringComparison]::OrdinalIgnoreCase)) { $isSelf = $true; break }
+            }
+            if ($isSelf) { continue }
+
             foreach ($p in $ProtectedPrefix) {
                 if ($full.StartsWith($p, [StringComparison]::OrdinalIgnoreCase)) {
                     $result.Safe = $false
-                    $result.Reason = "硬链别名落在受保护目录：$full"
+                    $result.Reason = "外部硬链别名落在受保护目录：$full"
                     $result.Aliases = $aliases
                     return $result
                 }

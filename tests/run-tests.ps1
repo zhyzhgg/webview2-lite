@@ -169,6 +169,21 @@ Test-Case 'B22 硬链安全护栏：别名落在受保护目录时拒绝夺所�
         [IO.File]::WriteAllText((Join-Path $mine 'solo.dll'), 'y')
         $c = Test-Wv2HardLinkSafe -Path (Join-Path $mine 'solo.dll') -ProtectedPrefix $prot
         Assert-True ($c.Safe) '单路径文件应判为安全'
+
+        # 关键：待删目录本身常在 Program Files 下，它自己那条别名不能被判成"外部"（c50e620 的真 bug）
+        $work = Join-Path $t 'work'
+        New-Item -ItemType Directory -Force -Path $work | Out-Null
+        [IO.File]::WriteAllText((Join-Path $work 'a.dll'), 'z')
+        & fsutil.exe hardlink create (Join-Path $work 'b.dll') (Join-Path $work 'a.dll') | Out-Null
+        $d = Test-Wv2HardLinkSafe -Path $work -ProtectedPrefix $t
+        Assert-True ($d.Safe) '两个别名都在待删目录内时应判安全（不能自己判自己）'
+
+        # 但目录内的文件有别名跑到外面、且外面属于受保护前缀 → 仍必须拦
+        $outside = Join-Path $t 'outside'
+        New-Item -ItemType Directory -Force -Path $outside | Out-Null
+        & fsutil.exe hardlink create (Join-Path $outside 'a.dll') (Join-Path $work 'a.dll') | Out-Null
+        $e = Test-Wv2HardLinkSafe -Path $work -ProtectedPrefix $t
+        Assert-True (-not $e.Safe) '别名跑到受保护前缀下时必须拦'
     } finally {
         Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue
     }
