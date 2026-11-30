@@ -55,17 +55,24 @@ UsedUserAreasWarning=no
 Name: "cn"; MessagesFile: "{#RepoRoot}\build\installer\lang\ChineseSimplified.isl"
 
 [Files]
-Source: "{#PayloadDir}\*"; DestDir: "{app}\Application\{#MyVersion}"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: NeedPayload
-Source: "{#RepoRoot}\tools\wv2lite.ps1"; DestDir: "{app}\litesetup"; Flags: ignoreversion solidbreak
-Source: "{#RepoRoot}\tools\wv2probe.ps1"; DestDir: "{app}\litesetup"; Flags: ignoreversion
-Source: "{#RepoRoot}\build\lib\*.ps1"; DestDir: "{app}\litesetup\lib"; Flags: ignoreversion
-Source: "{#RepoRoot}\build\profiles\lite.json"; DestDir: "{app}\litesetup\profiles"; Flags: ignoreversion
-; 向导页阶段就要探测，但那时 {app} 还没铺下来 → 单独临时释放
+; 临时抽取的脚本必须排在**最前面**（官方文档原话）：
+;   "When solid compression is enabled, be sure to list your temporary files at (or near) the top
+;    of the [Files] section. In order to extract an arbitrary file in a solid-compressed
+;    installation, Setup must first decompress all prior files ... substantial delay."
+; 之前把它们排在 187 MB 载荷之后，向导点"下一步"要等十几秒就是这么来的。
+; 现在既排在最前，又各自 solidbreak，双保险。
+; 向导页阶段就要探测，但那时 {app} 还没铺下来 → 临时释放
 Source: "{#RepoRoot}\tools\wv2probe.ps1"; DestDir: "{tmp}"; Flags: dontcopy solidbreak
 ; ssInstall 阶段要先"清掉官方运行时"，那时 {app} 也还没铺下来 → 同样临时释放
 Source: "{#RepoRoot}\tools\wv2lite.ps1"; DestDir: "{tmp}"; Flags: dontcopy solidbreak
 Source: "{#RepoRoot}\build\lib\*.ps1"; DestDir: "{tmp}\lib"; Flags: dontcopy
 Source: "{#RepoRoot}\build\profiles\lite.json"; DestDir: "{tmp}\profiles"; Flags: dontcopy
+; ---- 下面是真正落盘的文件 ----
+Source: "{#PayloadDir}\*"; DestDir: "{app}\Application\{#MyVersion}"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: NeedPayload
+Source: "{#RepoRoot}\tools\wv2lite.ps1"; DestDir: "{app}\litesetup"; Flags: ignoreversion
+Source: "{#RepoRoot}\tools\wv2probe.ps1"; DestDir: "{app}\litesetup"; Flags: ignoreversion
+Source: "{#RepoRoot}\build\lib\*.ps1"; DestDir: "{app}\litesetup\lib"; Flags: ignoreversion
+Source: "{#RepoRoot}\build\profiles\lite.json"; DestDir: "{app}\litesetup\profiles"; Flags: ignoreversion
 
 [UninstallRun]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\litesetup\wv2lite.ps1"" -Action Uninstall -Close -Quiet"; Flags: runhidden waituntilterminated; RunOnceId: "Wv2LiteUninstall"

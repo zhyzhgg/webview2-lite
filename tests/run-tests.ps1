@@ -135,6 +135,18 @@ Test-Case 'A16 安装器：ssInstall 先清官方（/PURGE 默认开），卸载
     Assert-True ($cli -match '\[switch\]\$KeepBlocking') '提供 -KeepBlocking 保留封堵'
 }
 
+Test-Case 'A19 [Files] 里临时抽取条目必须排在载荷之前（固实压缩下抽取才不会卡）' {
+    # 官方文档：solid compression 下 ExtractTemporaryFile 要先解压"它前面所有文件"
+    $iss = Get-Content -LiteralPath (Join-Path $repoRoot 'build\installer\webview2-lite.iss') -Raw
+    $files = $iss.Substring($iss.IndexOf('[Files]'))
+    $files = $files.Substring(0, $files.IndexOf('[UninstallRun]'))
+    $firstDontcopy = $files.IndexOf('dontcopy')
+    $payload = $files.IndexOf('PayloadDir')
+    Assert-True ($firstDontcopy -ge 0) '应有 dontcopy 临时条目'
+    Assert-True ($payload -ge 0) '应有载荷条目'
+    Assert-True ($firstDontcopy -lt $payload) '临时条目必须排在载荷之前（否则抽脚本要先把 187 MB 解完）'
+}
+
 Test-Case 'A18 probe 端到端：七字段必须真的有值（漏赋值曾让安装器判定全失效）' {
     $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $out = Join-Path $env:TEMP ('wv2probe-' + [guid]::NewGuid().ToString('n').Substring(0, 6) + '.ini')
