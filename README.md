@@ -89,6 +89,9 @@ WebView2Lite-Setup-<ver>-x64.exe /VERYSILENT /RESULT=<json>   静默，结果写
 
 收邮件需要仓库页 **Watch → Custom → 勾选 `Issues`**。想立刻验证链路：`gh workflow run inbox-watch.yml -f force=true`。
 
+> 注意 GitHub 的规则：**仓库连续 60 天没有提交活动，定时 workflow 会被自动停用**。这个仓库平时不会有提交，
+> 所以每两个月在 Actions 页手动跑一次（或随便提一个 commit）即可保活；也可以在 Actions 页看到 "disabled" 时一键重新启用。
+
 ## 目录结构
 
 ```
