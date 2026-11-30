@@ -135,6 +135,19 @@ Test-Case 'A16 安装器：ssInstall 先清官方（/PURGE 默认开），卸载
     Assert-True ($cli -match '\[switch\]\$KeepBlocking') '提供 -KeepBlocking 保留封堵'
 }
 
+Test-Case 'A17 清理官方：参数写法/成功码/占用保护/按用户安装都覆盖（对齐社区实现）' {
+    $inst = Get-Content -LiteralPath (Join-Path $repoRoot 'build\lib\Install.ps1') -Raw
+    # 两种产品名写法现实中都在用（--msedgewebview2 与 --msedgewebview），必须都试
+    Assert-True ($inst -match '--msedgewebview2') '应尝试 --msedgewebview2'
+    Assert-True ($inst -match '--msedgewebview\b') '应回退尝试 --msedgewebview'
+    Assert-True ($inst -match '--force-uninstall') '应带 --force-uninstall'
+    Assert-True ($inst -match '3010') '成功码要接受 3010（需重启）'
+    Assert-True ($inst -match 'Restart Manager') '要说明 --force-uninstall 的 Restart Manager 风险'
+    Assert-True ($inst -match 'skipped-inuse') '有程序在用时默认跳过'
+    Assert-True ($inst -match 'LOCALAPPDATA') '要覆盖按用户安装位置'
+    Assert-True ($inst -match 'CurrentUser') '注册表要覆盖 HKCU'
+}
+
 Test-Case 'A5 安装器脚本：注册"程序和功能"卸载项、兼容原版 /UPDATE 与 /EDGECORE 参数' {
     $iss = Get-Content -LiteralPath (Join-Path $repoRoot 'build\installer\webview2-lite.iss') -Raw
     Assert-True ($iss -match '(?m)^AppId=\{\{') 'AppId 固定（卸载项身份）'

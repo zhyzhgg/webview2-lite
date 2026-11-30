@@ -43,29 +43,61 @@ function Write-Wv2ClientRegistry {
 }
 
 function Remove-Wv2ClientRegistry {
+    <#
+      .SYNOPSIS
+        删掉 Clients/ClientState 里的 WebView2 记录（官方可能写在三个位置，全清）。
+    #>
     param([switch]$WhatIf)
     $clientPath = 'SOFTWARE\Microsoft\EdgeUpdate\Clients\' + $script:Wv2ClientGuid
     $statePath  = 'SOFTWARE\Microsoft\EdgeUpdate\ClientState\' + $script:Wv2ClientGuid
-    if ($WhatIf) { Write-Wv2Log "[计划] 删除 Clients/ClientState 的 WebView2 键" ; return }
-    $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry32)
-    try {
-        foreach ($p in $clientPath, $statePath) {
-            try { $base.DeleteSubKeyTree($p, $false) } catch { }
-        }
-    } finally { $base.Close() }
-    Write-Wv2Log '已移除 Clients/ClientState 的 WebView2 注册项' 'ok'
+    if ($WhatIf) { Write-Wv2Log "[计划] 删除 Clients/ClientState 的 WebView2 键（HKLM 32/64 + HKCU）" ; return }
+
+    foreach ($spec in @(@{ hive = 'LocalMachine'; view = 'Registry32' },
+                        @{ hive = 'LocalMachine'; view = 'Registry64' },
+                        @{ hive = 'CurrentUser';  view = 'Default' })) {
+        try {
+            $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+                [Microsoft.Win32.RegistryHive]::$($spec.hive), [Microsoft.Win32.RegistryView]::$($spec.view))
+            try {
+                foreach ($p in $clientPath, $statePath) { try { $base.DeleteSubKeyTree($p, $false) } catch { } }
+            } finally { $base.Close() }
+        } catch { }
+    }
+    Write-Wv2Log '已移除 Clients/ClientState 的 WebView2 注册项（HKLM 32/64 + HKCU）' 'ok'
 }
 
 function Get-Wv2RegisteredVersion {
+    <#
+      .SYNOPSIS
+        读"已注册的运行时版本"。官方文档给的检测位置是两处：
+        HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226}（按机器装）
+        HKCU\Software\Microsoft\EdgeUpdate\Clients\{F3017226}（按用户装）
+    #>
     $clientPath = 'SOFTWARE\Microsoft\EdgeUpdate\Clients\' + $script:Wv2ClientGuid
+
     $k = Open-Wv2RegKey -View '32' -Key $clientPath
-    if (-not $k) { return $null }
+    if ($k) {
+        try {
+            $pv = $k.GetValue('pv', $null)
+            $loc = $k.GetValue('location', $null)
+            if ($pv) { return [pscustomobject]@{ version = [string]$pv; location = [string]$loc; hive = 'machine' } }
+        } finally { $k.Close() }
+    }
+
+    # 按用户安装（未提权跑官方安装器时会出现）
     try {
-        $pv = $k.GetValue('pv', $null)
-        $loc = $k.GetValue('location', $null)
-        if (-not $pv) { return $null }
-        return [pscustomobject]@{ version = [string]$pv; location = [string]$loc }
-    } finally { $k.Close() }
+        $hkcu = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::CurrentUser, [Microsoft.Win32.RegistryView]::Default)
+        $ku = $hkcu.OpenSubKey($clientPath)
+        if ($ku) {
+            try {
+                $pv = $ku.GetValue('pv', $null)
+                $loc = $ku.GetValue('location', $null)
+                if ($pv) { return [pscustomobject]@{ version = [string]$pv; location = [string]$loc; hive = 'user' } }
+            } finally { $ku.Close() }
+        }
+        $hkcu.Close()
+    } catch { }
+    return $null
 }
 
 function Get-Wv2UninstallEntries {
@@ -324,12 +356,15 @@ function Uninstall-Wv2Runtime {
 function Invoke-Wv2PurgeOfficial {
     <#
       .SYNOPSIS
-        把机器上"官方"的 WebView2 运行时清掉（首次安装前用）。
+        把机器上的"官方" WebView2 运行时清掉（首次安装前用）。
       .DESCRIPTION
-        官方卸载方式是 <安装目录>\Application\<ver>\Installer\setup.exe
-        --uninstall --msedgewebview2 --system-level --verbose-logging --force-uninstall。
-        有卸载器就调它；没有（或失败）就退到手动清理：删卸载条目 + 删版本目录 + 清 Clients/ClientState。
-        绝不整目录删 Application（我们的硬链接可能在旁边），也绝不因为失败阻断安装。
+        做法参照官方文档与社区实现（Diraw/AI-Screenshot-Translator、Atlas-OS/Atlas、padsalatushal/Edge-Removal）：
+        - 官方安装位置有两处：ProgramFiles(x86)（按机器装）与 %LOCALAPPDATA%（按用户装，未提权时会出现）
+        - 卸载命令是 <Application>\<ver>\Installer\setup.exe 加上 --uninstall [--msedgewebview2|--msedgewebview]
+          --system-level --verbose-logging --force-uninstall；两个产品名写法现实中都在用，逐个试
+        - 成功码要接受 3010（需要重启）；卸载完再复查注册表，没清掉就手动补
+        - --force-uninstall 会走 Restart Manager，可能把正在用的程序关掉甚至注销用户（Atlas 的注释里专门强调），
+          所以有程序在用时默认不干，除非 -Force
       .OUTPUTS
         status = absent | purged | skipped-self | skipped-inuse | failed
     #>
@@ -341,8 +376,16 @@ function Invoke-Wv2PurgeOfficial {
         removedDirs    = @()
         errors         = @()
     }
-    $appRoot = if ($InstallRoot) { $InstallRoot } else { Get-Wv2ApplicationRoot }
     $ours = '{A1C7F3B2-5E4D-4A8B-9C1E-0F2D3B4A5C6D}_is1'
+    $pf86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+    $localApp = [Environment]::GetEnvironmentVariable('LOCALAPPDATA')
+    $roots = @()
+    if ($InstallRoot) { $roots += $InstallRoot }
+    else {
+        if ($pf86) { $roots += (Join-Path $pf86 'Microsoft\EdgeWebView\Application') }
+        if ($localApp) { $roots += (Join-Path $localApp 'Microsoft\EdgeWebView\Application') }
+    }
+    $roots = @($roots | Where-Object { $_ } | Select-Object -Unique)
 
     # 自我保护：本机已经是我们装的（有条目或上次选项）就什么都不做
     $entries = @(Get-Wv2UninstallEntries)
@@ -354,54 +397,89 @@ function Invoke-Wv2PurgeOfficial {
         return $result
     }
 
-    $dirs = @(Get-ChildItem -LiteralPath $appRoot -Directory -ErrorAction SilentlyContinue)
+    $reg = Get-Wv2RegisteredVersion
     $official = @($entries | Where-Object { $_.key -ne $ours -and $_.displayName -match 'Microsoft Edge WebView2 Runtime' })
-
-    # 官方卸载器：优先找目录里的 Installer\setup.exe，其次看卸载条目里写的路径
-    $setupExe = $null
-    foreach ($d in $dirs) {
-        $cand = Join-Path (Join-Path $d.FullName 'Installer') 'setup.exe'
-        if (Test-Path -LiteralPath $cand) { $setupExe = $cand; break }
-    }
-    if (-not $setupExe) {
-        foreach ($e in $official) {
-            if ($e.uninstallString -match '"([^"]*setup\.exe)"') {
-                if (Test-Path -LiteralPath $matches[1]) { $setupExe = $matches[1]; break }
-            }
-        }
+    $dirs = @()
+    foreach ($r in $roots) {
+        foreach ($d in @(Get-ChildItem -LiteralPath $r -Directory -ErrorAction SilentlyContinue)) { $dirs += $d }
     }
 
-    if ($official.Count -eq 0 -and -not $setupExe -and $dirs.Count -eq 0) {
+    if (-not $reg -and $official.Count -eq 0 -and $dirs.Count -eq 0) {
         Write-Wv2Log '没有发现官方 WebView2 运行时，无需清理'
         return $result
     }
 
-    # 1) 走官方卸载器
+    # 官方卸载器：先按已知版本拼路径，再退到递归找 setup.exe
+    $setupExe = $null
+    $verList = @()
+    if ($reg -and -not $InstallRoot) { $verList += [string]$reg.version }
+    foreach ($d in $dirs) { $verList += $d.Name }
+    foreach ($v in ($verList | Select-Object -Unique)) {
+        foreach ($r in $roots) {
+            $cand = Join-Path (Join-Path (Join-Path $r $v) 'Installer') 'setup.exe'
+            if (Test-Path -LiteralPath $cand) { $setupExe = $cand; break }
+        }
+        if ($setupExe) { break }
+    }
+    if (-not $setupExe) {
+        foreach ($r in $roots) {
+            $cand = Get-ChildItem -LiteralPath $r -Filter 'setup.exe' -Recurse -Depth 3 -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($cand) { $setupExe = $cand.FullName; break }
+        }
+    }
+
+    # 有程序正在用运行时 → --force-uninstall 可能走 Restart Manager 把人踢下线，默认不干
+    $sum = Get-Wv2RunningSummary
+    if ($sum.total -gt 0 -and -not $Force) {
+        Write-Wv2Log ("有 {0} 个 WebView2 进程在运行，跳过官方清理（官方卸载器可能强制关闭/注销）；如确需清理请加 -Force" -f $sum.total) 'warn'
+        $result.status = 'skipped-inuse'
+        return $result
+    }
+
+    # 1) 走官方卸载器：两种产品名写法 × 是否 system-level，逐个试
     if ($setupExe) {
         Write-Wv2Log ("发现官方卸载器：{0}" -f $setupExe)
+        $elevated = Test-Wv2Admin
+        $variants = New-Object System.Collections.ArrayList
+        foreach ($name in '--msedgewebview2', '--msedgewebview', '') {
+            $base = @('--uninstall')
+            if ($name) { $base += $name }
+            if ($elevated) { [void]$variants.Add(@($base + @('--system-level', '--verbose-logging', '--force-uninstall'))) }
+            [void]$variants.Add(@($base + @('--verbose-logging', '--force-uninstall')))
+        }
+
         if ($WhatIf) {
-            Write-Wv2Log ("[计划] setup.exe --uninstall --msedgewebview2 --system-level --force-uninstall")
+            Write-Wv2Log ("[计划] 官方卸载器依次尝试：{0}" -f (($variants[0]) -join ' '))
             $result.status = 'purged'
             $result.method = 'official-uninstaller'
             return $result
         }
-        try {
-            $args = @('--uninstall', '--msedgewebview2', '--system-level', '--verbose-logging', '--force-uninstall')
-            $proc = Start-Process -FilePath $setupExe -ArgumentList $args -Wait -PassThru -WindowStyle Hidden
-            Write-Wv2Log ("官方卸载器退出码：{0}" -f $proc.ExitCode)
-        } catch {
-            Write-Wv2Log ("调用官方卸载器失败：{0}" -f $_.Exception.Message) 'warn'
-            [void]$result.errors.Add($_.Exception.Message)
+
+        foreach ($args in $variants) {
+            try {
+                Write-Wv2Log ("调用官方卸载器：{0}" -f ($args -join ' '))
+                $proc = Start-Process -FilePath $setupExe -ArgumentList $args -Wait -PassThru -WindowStyle Hidden
+                Write-Wv2Log ("退出码：{0}" -f $proc.ExitCode)
+                # 0 = 成功；3010 = 成功但需要重启
+                if ($proc.ExitCode -in 0, 3010) { break }
+            } catch {
+                Write-Wv2Log ("调用失败：{0}" -f $_.Exception.Message) 'warn'
+                [void]$result.errors.Add($_.Exception.Message)
+            }
         }
-        $leftDirs = @(Get-ChildItem -LiteralPath $appRoot -Directory -ErrorAction SilentlyContinue)
-        if ($leftDirs.Count -eq 0) {
+
+        # 复查：注册表里还有没有
+        $still = Get-Wv2RegisteredVersion
+        $leftDirs = @()
+        foreach ($r in $roots) { $leftDirs += @(Get-ChildItem -LiteralPath $r -Directory -ErrorAction SilentlyContinue) }
+        if (-not $still -and $leftDirs.Count -eq 0) {
             $result.status = 'purged'
             $result.method = 'official-uninstaller'
             $result.removedEntries = @($official | ForEach-Object { $_.key })
             Write-Wv2Log '官方运行时已由官方卸载器移除' 'ok'
             return $result
         }
-        Write-Wv2Log ("官方卸载器之后仍有 {0} 个版本目录，转为手动清理" -f $leftDirs.Count) 'warn'
+        Write-Wv2Log ("官方卸载器之后仍残留：注册表={0}，目录 {1} 个 → 转手动清理" -f [bool]$still, $leftDirs.Count) 'warn'
     }
 
     # 2) 手动清理
@@ -424,11 +502,11 @@ function Invoke-Wv2PurgeOfficial {
             Write-Wv2Log ("已删除版本目录：{0}" -f $d.Name) 'ok'
             [void]$result.removedDirs.Add($d.Name)
         } catch {
-            # 常见于只读/权限：清掉只读属性、夺回所有权再试一次
+            # 只读/权限：清属性、夺所有权后再试一次
             try {
                 Get-ChildItem -LiteralPath $d.FullName -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { $_.Attributes = 'Normal' }
                 & takeown.exe /F $d.FullName /R /D Y *> $null
-                & icacls.exe $d.FullName /grant "*S-1-5-32-544:(OI)(CI)F" /T /C *> $null
+                & icacls.exe $d.FullName /grant '*S-1-5-32-544:(OI)(CI)F' /T /C *> $null
                 Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction Stop
                 Write-Wv2Log ("已删除版本目录（重试成功）：{0}" -f $d.Name) 'ok'
                 [void]$result.removedDirs.Add($d.Name)
@@ -440,7 +518,7 @@ function Invoke-Wv2PurgeOfficial {
     }
 
     if (-not $WhatIf) {
-        # 官方那套安装记录（pv/location）也一并清掉，随后由我们写入自己的
+        # 三个位置（HKLM 32/64 视图 + HKCU）的 Clients/ClientState 一起清，随后由我们写自己的
         try { Remove-Wv2ClientRegistry } catch { }
     }
 
