@@ -102,7 +102,7 @@ build/installer/             Inno 脚本 + 中文语言文件
 tools/wv2lite.ps1            运行时命令行（安装器、脚本、将来的面板共用）
 tools/wv2probe.ps1           安装器向导阶段的轻量探测
 tests/                       A 静态 / B 构造级 / C 真实比对
-docs/设计说明.md              29 文件的由来、体积账、封堵五层与边界、联动原理
+docs/设计说明.md              29 文件的由来、体积账、封堵四层（+兼容键）与边界、联动原理
 docs/集成契约.md              CLI 开关、退出码、结果 JSON、状态读取
 ```
 

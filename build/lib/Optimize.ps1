@@ -195,7 +195,9 @@ function Get-Wv2OptimizeState {
     })
 
     $edgeCore = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft\EdgeCore'
-    # 写入时两个视图都写，所以达标要求"两个视图都是 1"：任一视图被改回都要报欠账
+    # 「阻止 Edge 装回」的**兼容写入**：DoNotUpdateToEdgeWithChromium 是 EdgeHTML→Chromium 迁移时代的老键，
+    # 现行微软 Edge Update 政策文档里已经没有这一条（实测 2026-11-30 抓全文检索 0 命中），现代系统上写了接近空转。
+    # 所以：继续写（老系统可能还认）、继续展示，但**不再当作封堵欠账**去报。
     $blockVals = @{}
     foreach ($v in '32', '64') {
         $k = Open-Wv2RegKey -View $v -Key 'SOFTWARE\Microsoft\EdgeUpdate'
@@ -246,7 +248,9 @@ function Get-Wv2OptimizeState {
     $edgeCoreExists = Test-Path -LiteralPath $edgeCore
     if ($edgeCoreExists) { [void]$pendingEdge.Add("EdgeCore 目录仍存在：$edgeCore") }
     if (-not $blockOk) {
-        [void]$pendingEdge.Add('DoNotUpdateToEdgeWithChromium 未设为 1（视图 ' + ($blockBadViews -join '/') + '）')
+        # 只提示、不算欠账：这条键在现行系统上不生效，别把"没写成功"当成封堵失败
+        [void]$hints.Add('DoNotUpdateToEdgeWithChromium 未设为 1（视图 ' + ($blockBadViews -join '/') +
+                         '）—— 这是历史兼容键，现行 Edge Update 已不再使用，不影响封堵效果')
     }
 
     return [pscustomobject]@{
@@ -414,7 +418,7 @@ function Invoke-Wv2Optimize {
                     $(if ($view -eq '32') { [Microsoft.Win32.RegistryView]::Registry32 } else { [Microsoft.Win32.RegistryView]::Registry64 }))
                 $nk = $base.CreateSubKey($keyPath)
                 try { $nk.SetValue('DoNotUpdateToEdgeWithChromium', 1, [Microsoft.Win32.RegistryValueKind]::DWord) } finally { $nk.Close(); $base.Close() }
-                Write-Wv2Log ("已写视图 $view：$keyPath\DoNotUpdateToEdgeWithChromium = 1") 'ok'
+                Write-Wv2Log ("已写视图 $view：$keyPath\DoNotUpdateToEdgeWithChromium = 1（历史兼容键，现行系统不生效）") 'ok'
             } catch {
                 # 这一层失败不该拖垮整次安装：记警告，继续硬化目录
                 Write-Wv2Log ("写 DoNotUpdateToEdgeWithChromium（视图 $view）失败：" + $_.Exception.Message) 'warn'

@@ -213,6 +213,9 @@ Test-Case 'A20 本轮回归点：目录模式构建 / JSON 非 ASCII 转义 / �
     # Optimize：DoNotUpdate 两个视图都要为 1
     $optps = Get-Content -LiteralPath (Join-Path $repoRoot 'build\lib\Optimize.ps1') -Raw
     Assert-True ($optps.Contains('blockBadViews')) 'DoNotUpdate 要按"两视图都达标"判定'
+    # 该键是历史兼容项：缺失只能进 hints，不能再计入 pendingExtra（否则会把"没写成功"误报成封堵失败）
+    Assert-True ($optps.Contains("hints.Add('DoNotUpdateToEdgeWithChromium 未设为 1")) 'DoNotUpdate 缺失应只进 hints'
+    Assert-True (-not $optps.Contains("pendingEdge.Add('DoNotUpdateToEdgeWithChromium")) 'DoNotUpdate 不应再计入 pendingEdge'
 
     # Purge 要能跳过注册表（测试用）
     $inst = Get-Content -LiteralPath (Join-Path $repoRoot 'build\lib\Install.ps1') -Raw
