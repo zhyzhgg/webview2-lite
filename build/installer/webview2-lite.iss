@@ -206,7 +206,8 @@ function ResultVal(const Key, Def: String): String;
 begin
   Result := GetIniString('result', Key, Def, ExpandConstant('{tmp}\wv2install.ini'));
 end;
-{ 向导阶段的耗时记录：%ProgramData%\webview2-lite\logs\wizard-timing.log }
+{ Wizard timing log: %ProgramData%\webview2-lite\logs\wizard-timing.log
+  Messages are ASCII on purpose: SaveStringToFile writes ANSI(GBK), ASCII keeps it encoding-free. }
 procedure TimingLog(const Msg: String);
 var
   Path: String;
@@ -228,7 +229,7 @@ begin
   PurgeRan := True;
   if not ParamBool('PURGE', True) then
   begin
-    TimingLog('purge: 按 /PURGE=0 跳过');
+    TimingLog('purge: skipped (/PURGE=0)');
     Exit;
   end;
 
@@ -241,18 +242,18 @@ begin
     for I := 0 to GetArrayLength(Libs) - 1 do ExtractTemporaryFile(Libs[I]);
     ExtractTemporaryFile('lite.json');
   except
-    TimingLog('purge: 抽取临时脚本失败，跳过');
+    TimingLog('purge: staging failed, skipped');
     Exit;
   end;
 
   Params := '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + Tmp + '\wv2lite.ps1"' +
             ' -Action Purge -LibDir "' + Tmp + '" -SimpleOut "' + OutIni + '" -Quiet';
   if Exec('powershell.exe', Params, '', SW_HIDE, ewWaitUntilTerminated, Code) then
-    TimingLog('purge: 退出码 ' + IntToStr(Code) + '，结果 ' +
-              GetIniString('result', 'purged', '?', OutIni) + '（方式 ' +
-              GetIniString('result', 'method', '?', OutIni) + '）')
+    TimingLog('purge: exit=' + IntToStr(Code) + ' result=' +
+              GetIniString('result', 'purged', '?', OutIni) + ' method=' +
+              GetIniString('result', 'method', '?', OutIni))
   else
-    TimingLog('purge: 启动 powershell 失败');
+    TimingLog('purge: failed to launch powershell');
 end;
 
 
@@ -265,14 +266,14 @@ var
 begin
   if ProbeStarted then Exit;
   ProbeStarted := True;
-  TimingLog('probe: 开始抽取脚本');
+  TimingLog('probe: extract begin');
   try
     ExtractTemporaryFile('wv2probe.ps1');
   except
-    TimingLog('probe: 抽取失败');
+    TimingLog('probe: extract FAILED');
     Exit;
   end;
-  TimingLog('probe: 抽取完成，启动 powershell');
+  TimingLog('probe: extract done, launching powershell');
   TmpPs := ExpandConstant('{tmp}\wv2probe.ps1');
   TmpOut := ExpandConstant('{tmp}\wv2probe.ini');
   DeleteFile(TmpOut);
@@ -532,12 +533,12 @@ begin
   if ProbeFileReady then
   begin
     LoadProbeResult;
-    TimingLog('probe: 已有结果（等待 ' + IntToStr(I) + ' x100ms），脚本自报耗时 ' + ProbeVal('elapsedMs', '?') + ' ms');
+    TimingLog('probe: ready after ' + IntToStr(I) + ' x100ms, probe self-reported ' + ProbeVal('elapsedMs', '?') + ' ms');
   end
   else
   begin
     ProbeDone := True;   { 探测失败也要能装：走默认值 }
-    TimingLog('probe: 等不到结果（超过 3 秒），按默认值继续');
+    TimingLog('probe: TIMEOUT (>3s), continue with defaults');
   end;
 end;
 
