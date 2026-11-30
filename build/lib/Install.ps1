@@ -254,6 +254,12 @@ function Remove-Wv2OldVersions {
         } catch {
             # 常见两种：文件仍被占用（重启后可删）、或属性/ACL 挡住（清只读 + 夺所有权再试一次）
             Write-Wv2Log ("首次删除失败（$($_.Exception.Message)），清只读/夺所有权后重试…") 'warn'
+            # 夺所有权前先查外部硬链：硬链共享 MFT 记录（含属主/ACL），顺着改会污染受保护目录里的同名文件
+            $hlsafe = Test-Wv2HardLinkSafe -Path $d.FullName
+            if (-not $hlsafe.Safe) {
+                Write-Wv2Log ("拒绝夺权重试（{0}）：{1}" -f $hlsafe.Reason, $d.Name) 'warn'
+                continue
+            }
             try {
                 & takeown.exe /f $d.FullName /r /d y *> $null
                 & icacls.exe $d.FullName /grant '*S-1-5-32-544:F' /t *> $null
@@ -508,7 +514,13 @@ function Invoke-Wv2PurgeOfficial {
             Write-Wv2Log ("已删除版本目录：{0}" -f $d.Name) 'ok'
             [void]$dirsOut.Add($d.Name)
         } catch {
-            # 只读/权限：清属性、夺所有权后再试一次
+            # 只读/权限：清属性、夺所有权后再试一次（先查外部硬链，别顺着硬链改系统组件权限）
+            $hlsafe2 = Test-Wv2HardLinkSafe -Path $d.FullName
+            if (-not $hlsafe2.Safe) {
+                Write-Wv2Log ("拒绝夺权重试（{0}）：{1}" -f $hlsafe2.Reason, $d.Name) 'warn'
+                [void]$errsOut.Add($hlsafe2.Reason)
+                continue
+            }
             try {
                 Get-ChildItem -LiteralPath $d.FullName -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { $_.Attributes = 'Normal' }
                 & takeown.exe /F $d.FullName /R /D Y *> $null

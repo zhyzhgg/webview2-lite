@@ -75,6 +75,51 @@ function Write-Wv2Log {
     }
 }
 
+function Test-Wv2HardLinkSafe {
+    <#
+      .SYNOPSIS
+        判断"能不能对这个目录里的文件做 takeown/icacls（夺所有权、改 ACL）"。
+      .DESCRIPTION
+        硬链接共享同一个 MFT 记录，属主与 ACL 也随之共享（本机已验证：给 a 加 deny，b 立刻也有）。
+        所以如果目录里的文件有别名落在受保护目录（%SystemRoot%、Program Files 等，例如系统组件的
+        WinSxS 投影），对它 takeown/icacls 就等于改写**系统组件**的权限——这是不可接受的副作用。
+        这里抽查少量文件，只要发现别名落在受保护前缀内，就判定"不安全"，调用方应放弃夺权重试。
+      .OUTPUTS
+        Safe（布尔）/ Reason（不安全原因）/ Aliases（抽查到的别名）
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [string[]]$ProtectedPrefix,
+        [int]$Sample = 5
+    )
+    $result = [pscustomobject]@{ Safe = $true; Reason = ''; Aliases = @() }
+    if (-not (Test-Path -LiteralPath $Path)) { return $result }
+
+    if (-not $ProtectedPrefix) {
+        $ProtectedPrefix = @($env:SystemRoot, $env:ProgramFiles, ${env:ProgramFiles(x86)}) |
+                           Where-Object { $_ } | Select-Object -Unique
+    }
+    $files = @(Get-ChildItem -LiteralPath $Path -File -ErrorAction SilentlyContinue | Select-Object -First $Sample)
+    foreach ($f in $files) {
+        $aliases = @(& fsutil.exe hardlink list $f.FullName 2>&1 | Where-Object { $_ })
+        if ($aliases.Count -le 1) { continue }
+        $root = ([IO.Path]::GetPathRoot($f.FullName)).TrimEnd('\')
+        foreach ($a in $aliases) {
+            # fsutil 输出的是卷相对路径（\Windows\...），补回盘符再比较
+            $full = if ($a.StartsWith('\')) { $root + $a } else { $a }
+            foreach ($p in $ProtectedPrefix) {
+                if ($full.StartsWith($p, [StringComparison]::OrdinalIgnoreCase)) {
+                    $result.Safe = $false
+                    $result.Reason = "硬链别名落在受保护目录：$full"
+                    $result.Aliases = $aliases
+                    return $result
+                }
+            }
+        }
+    }
+    return $result
+}
+
 function Get-Wv2Prop {
     <#
       .SYNOPSIS

@@ -147,6 +147,33 @@ Test-Case 'A19 [Files] 里临时抽取条目必须排在载荷之前（固实压
     Assert-True ($firstDontcopy -lt $payload) '临时条目必须排在载荷之前（否则抽脚本要先把 187 MB 解完）'
 }
 
+Test-Case 'B22 硬链安全护栏：别名落在受保护目录时拒绝夺所有权' {
+    # 硬链共享 MFT 记录（含属主/ACL）。删目录失败后我们原本会 takeown/icacls 重试，
+    # 若目录里的文件有别名在 %SystemRoot% 等受保护位置，这么做会改写系统组件的权限。
+    $t = Join-Path $env:TEMP ('wv2hl-' + [guid]::NewGuid().ToString('n').Substring(0, 6))
+    try {
+        $prot = Join-Path $t 'protected'
+        $mine = Join-Path $t 'mine'
+        New-Item -ItemType Directory -Force -Path $prot, $mine | Out-Null
+        [IO.File]::WriteAllText((Join-Path $prot 'sys.dll'), 'x')
+        & fsutil.exe hardlink create (Join-Path $mine 'sys.dll') (Join-Path $prot 'sys.dll') | Out-Null
+
+        $a = Test-Wv2HardLinkSafe -Path $mine -ProtectedPrefix $prot
+        Assert-True (-not $a.Safe) '别名在受保护前缀内时应判为不安全'
+        Assert-True ($a.Reason -ne '') '应给出原因'
+
+        $b = Test-Wv2HardLinkSafe -Path $mine -ProtectedPrefix (Join-Path $t 'nowhere')
+        Assert-True ($b.Safe) '没有别名落在受保护前缀时应判为安全'
+
+        # 单链接文件永远安全
+        [IO.File]::WriteAllText((Join-Path $mine 'solo.dll'), 'y')
+        $c = Test-Wv2HardLinkSafe -Path (Join-Path $mine 'solo.dll') -ProtectedPrefix $prot
+        Assert-True ($c.Safe) '单路径文件应判为安全'
+    } finally {
+        Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Test-Case 'A20 本轮回归点：目录模式构建 / JSON 非 ASCII 转义 / 复选框不被重置 / 双视图判定' {
     # build.ps1：目录模式的源对象没有 Archive 属性，之前 StrictMode 下必崩
     $build = Get-Content -LiteralPath (Join-Path $repoRoot 'build\build.ps1') -Raw
