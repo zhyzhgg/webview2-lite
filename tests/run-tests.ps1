@@ -25,6 +25,7 @@ $libDir = Join-Path $repoRoot 'build\lib'
 . (Join-Path $libDir 'Guard.ps1')
 . (Join-Path $libDir 'Optimize.ps1')
 . (Join-Path $libDir 'Install.ps1')
+. (Join-Path $libDir 'Inbox.ps1')
 
 Initialize-Wv2Log -Path (Join-Path $env:TEMP ('wv2lite-tests-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log'))
 
@@ -185,6 +186,97 @@ Test-Case 'B22 硬链安全护栏：别名落在受保护目录时拒绝夺所�
         $e = Test-Wv2HardLinkSafe -Path $work -ProtectedPrefix $t
         Assert-True (-not $e.Safe) '别名跑到受保护前缀下时必须拦'
     } finally {
+        Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Test-Case 'B23 inbox 报告：版本/组件目录/完整性/29 文件齐全（假 inbox，不碰真机）' {
+    $t = Join-Path $env:TEMP ('wv2inbox-' + [guid]::NewGuid().ToString('n').Substring(0, 6))
+    $oldInbox = $env:WV2_INBOX_ROOT; $oldSxs = $env:WV2_SXS_ROOT
+    try {
+        $inbox = Join-Path $t 'Microsoft-Edge-WebView'
+        $sxs   = Join-Path $t 'WinSxS'
+        New-Item -ItemType Directory -Force -Path $inbox, $sxs | Out-Null
+
+        # 假 profile 的 29 个文件全部铺出来（含 <ver>.manifest 与大小写不同的相对路径）
+        $prof = Get-Wv2Profile -Version '9.9.9.9'
+        foreach ($f in $prof.files) {
+            $rel = if ($f.rel -eq '<ver>.manifest') { '9.9.9.9.manifest' } else { $f.rel }
+            $p = Join-Path $inbox $rel
+            $dir = Split-Path -Parent $p
+            if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+            [IO.File]::WriteAllText($p, 'x')
+        }
+        # 假 WinSxS 组件目录（名字里放 OS 组件版本，不是 Edge 版本）
+        $comp = Join-Path $sxs 'amd64_microsoft-edge-webview_31bf3856ad364e35_10.0.26100.9999_none_abcdef'
+        New-Item -ItemType Directory -Force -Path $comp | Out-Null
+        [IO.File]::WriteAllText((Join-Path $comp '9.9.9.9.manifest'), 'x')
+
+        $env:WV2_INBOX_ROOT = $inbox
+        $env:WV2_SXS_ROOT   = $sxs
+
+        $info = Get-Wv2InboxInfo -SkipProbe
+        Assert-Equal '9.9.9.9' $info.version 'version 应取自 <ver>.manifest 文件名'
+        Assert-True ($info.componentDir -eq $comp) '应解析到承载该版本的 WinSxS 组件目录'
+        Assert-True $info.complete '核心文件齐备时应视为完整'
+        Assert-Equal 0 @($info.missingProfile).Count '29 个运行时文件应全部能在 inbox 里找到'
+        Assert-True $info.ok 'SkipProbe 时应判为可用'
+
+        # 缺一个核心文件 → 完整性 false 且给出原因
+        Remove-Item -LiteralPath (Join-Path $inbox 'msedge.dll') -Force
+        $bad = Get-Wv2InboxInfo -SkipProbe
+        Assert-True (-not $bad.complete) '缺 msedge.dll 应判为不完整'
+        Assert-True ($bad.reason -match '核心文件') '原因里应点名核心文件'
+        Assert-True (-not $bad.ok) '不完整时 ok 必须为 false'
+    } finally {
+        $env:WV2_INBOX_ROOT = $oldInbox; $env:WV2_SXS_ROOT = $oldSxs
+        Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Test-Case 'B24 三合一：WhatIf 只出计划不落盘；未提权时返回 needs-admin' {
+    $t = Join-Path $env:TEMP ('wv2inbox2-' + [guid]::NewGuid().ToString('n').Substring(0, 6))
+    $oldInbox = $env:WV2_INBOX_ROOT; $oldSxs = $env:WV2_SXS_ROOT
+    try {
+        $inbox = Join-Path $t 'inbox'; $sxs = Join-Path $t 'WinSxS'; $inst = Join-Path $t 'app'
+        New-Item -ItemType Directory -Force -Path $inbox, $sxs, $inst | Out-Null
+        $prof = Get-Wv2Profile -Version '9.9.8.8'
+        foreach ($f in $prof.files) {
+            $rel = if ($f.rel -eq '<ver>.manifest') { '9.9.8.8.manifest' } else { $f.rel }
+            $p = Join-Path $inbox $rel; $dir = Split-Path -Parent $p
+            if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+            [IO.File]::WriteAllText($p, 'x')
+        }
+        $comp = Join-Path $sxs 'amd64_microsoft-edge-webview_x_10.0.26100.8888_none_ff'
+        New-Item -ItemType Directory -Force -Path $comp | Out-Null
+        [IO.File]::WriteAllText((Join-Path $comp '9.9.8.8.manifest'), 'x')
+        $env:WV2_INBOX_ROOT = $inbox; $env:WV2_SXS_ROOT = $sxs
+
+        # WhatIf：应给出 29 条计划、状态 planned、且不创建任何目录
+        $plan = Install-Wv2InboxLinkedRuntime -Version '9.9.8.8' -InstallRoot $inst -SkipRegistry -WhatIf
+        Assert-Equal 'planned' $plan.status 'WhatIf 应为 planned'
+        Assert-Equal 29 @($plan.linked).Count '计划应覆盖 29 个文件'
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $inst '9.9.8.8'))) 'WhatIf 不得创建目标目录'
+
+        # 真跑：非管理员应返回 needs-admin（提权环境下则走 ok）
+        $real = Install-Wv2InboxLinkedRuntime -Version '9.9.8.8' -InstallRoot $inst -SkipRegistry
+        if (Test-Wv2Elevated) {
+            Assert-Equal 'ok' $real.status '提权时应成功建立符号链接'
+            Assert-Equal 29 @($real.linked).Count '应链接 29 个文件'
+            $mk = Read-Wv2InboxMarker -InstallRoot $inst -Version '9.9.8.8'
+            Assert-True ($mk -and $mk.mode -eq 'inbox-symlink') '应写下三合一标记文件'
+        } else {
+            Assert-Equal 'needs-admin' $real.status '未提权时必须明确返回 needs-admin'
+            Assert-True $real.needsAdmin 'needsAdmin 标志应为 true'
+        }
+
+        # 源缺失 → missing-source
+        Remove-Item -LiteralPath (Join-Path $inbox 'resources.pak') -Force
+        $miss = Install-Wv2InboxLinkedRuntime -Version '9.9.8.8' -InstallRoot $inst -SkipRegistry -WhatIf
+        Assert-Equal 'missing-source' $miss.status '缺文件时应返回 missing-source'
+        Assert-True (@($miss.missing) -contains 'resources.pak') 'missing 列表应含缺失项'
+    } finally {
+        $env:WV2_INBOX_ROOT = $oldInbox; $env:WV2_SXS_ROOT = $oldSxs
         Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue
     }
 }

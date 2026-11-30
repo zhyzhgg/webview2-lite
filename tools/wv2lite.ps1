@@ -25,7 +25,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Status', 'Probe', 'Install', 'Uninstall', 'Optimize', 'Restore', 'Link', 'Clean', 'Tidy', 'Purge')]
+    [ValidateSet('Status', 'Probe', 'Install', 'Uninstall', 'Optimize', 'Restore', 'Link', 'Clean', 'Tidy', 'Purge', 'Inbox')]
     [string]$Action = 'Status',
 
     [string]$Version,
@@ -86,6 +86,7 @@ if (-not $libDir) { throw "找不到 lib 目录（查找过：$($candidates -joi
 . (Join-Path $libDir 'Optimize.ps1')
 . (Join-Path $libDir 'Install.ps1')
 . (Join-Path $libDir 'Link.ps1')
+. (Join-Path $libDir 'Inbox.ps1')
 
 $script:Wv2Quiet = [bool]$Quiet
 $logPath = Join-Path $script:Wv2StateDir ('logs\wv2lite-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
@@ -542,9 +543,35 @@ try {
             Write-ResultAndExit -ResultObject $obj -Code 0
         }
 
+        'Inbox' {
+            # 只读：报告系统 inbox 组件的版本 / 完整性 / 能否建符号链接（面板用它判断能否走"三合一"）
+            $info = Get-Wv2InboxInfo
+            $obj = New-Wv2Result -Action 'inbox' -Version $info.version
+            $obj.status = if ($info.ok) { 'ok' } else { 'failed' }
+            $obj | Add-Member -NotePropertyName inbox -NotePropertyValue $info -Force
+            if (-not $info.ok) { $obj | Add-Member -NotePropertyName reason -NotePropertyValue $info.reason -Force }
+            if ($info.version) {
+                Write-Wv2Log ("inbox 版本 {0}：{1} 文件 / {2} MiB" -f $info.version, $info.fileCount, $info.sizeMiB)
+                Write-Wv2Log ("组件目录 {0}" -f (Split-Path $info.componentDir -Leaf))
+                Write-Wv2Log ("完整性 {0}；可建符号链接 {1}{2}" -f $info.complete, $info.symlinkOk,
+                              $(if ($info.symlinkReason) { '（' + $info.symlinkReason + '）' } else { '' }))
+            }
+            if (-not $info.ok) { Write-Wv2Log ('不可用于三合一：' + $info.reason) 'warn' }
+            Write-ResultAndExit -ResultObject $obj -Code $(if ($info.ok) { 0 } else { 20 })
+        }
+
         'Link' {
-            if (-not $Version) { throw 'Link 需要 -Version' }
-            if (-not $EdgeRoot) { throw 'Link 需要 -EdgeRoot（便携包根目录）' }
+            # -Link inbox：三合一模式（运行时的 29 个文件做成指向系统 inbox/WinSxS 的单文件符号链接）
+            $inboxMode = ($Link -eq 'inbox') -or ($EdgeRoot -eq 'inbox')
+            if (-not $Version) {
+                if ($inboxMode) {
+                    $Version = Get-Wv2InboxVersion
+                    if (-not $Version) { throw '拿不到系统 inbox 组件的版本（System32\Microsoft-Edge-WebView\*.manifest）' }
+                } else {
+                    throw 'Link 需要 -Version'
+                }
+            }
+            if (-not $inboxMode -and -not $EdgeRoot) { throw 'Link 需要 -EdgeRoot（便携包根目录），或 -Link inbox' }
             # -SkipRegistry 表示完全不碰 HKLM（测试用），此时不强制提权
             if (-not (Test-Wv2Admin) -and -not $WhatIf -and -not $SkipRegistry) {
                 $obj = New-Wv2Result -Action 'link' -Version $Version
@@ -603,8 +630,16 @@ try {
 
             $lr = $null
             try {
-                $lr = Install-Wv2LinkedRuntime -EdgeRoot $EdgeRoot -Version $Version -InstallRoot $InstallRoot `
-                        -FallbackDir $fbDir -Force:$Force -SkipRegistry:$SkipRegistry -WhatIf:$WhatIf
+                if ($inboxMode) {
+                    $lr = Install-Wv2InboxLinkedRuntime -Version $Version -InstallRoot $InstallRoot `
+                            -SkipRegistry:$SkipRegistry -WhatIf:$WhatIf
+                    $lr | Add-Member -NotePropertyName copied     -NotePropertyValue @()              -Force
+                    $lr | Add-Member -NotePropertyName edgeDir    -NotePropertyValue $lr.componentDir -Force
+                    $lr | Add-Member -NotePropertyName sameVolume -NotePropertyValue $true           -Force
+                } else {
+                    $lr = Install-Wv2LinkedRuntime -EdgeRoot $EdgeRoot -Version $Version -InstallRoot $InstallRoot `
+                            -FallbackDir $fbDir -Force:$Force -SkipRegistry:$SkipRegistry -WhatIf:$WhatIf
+                }
             } catch {
                 $obj.status = 'failed'
                 $obj.errors = @($_.Exception.Message)
@@ -634,6 +669,20 @@ try {
                 $obj.status = 'ok'
                 Write-Wv2Log '（演练模式：只列计划，未改任何文件）' 'warn'
                 Write-ResultAndExit -ResultObject $obj -Code 0
+            }
+            if ($lr.status -eq 'needs-admin') {
+                $obj.status = 'failed'
+                $obj.errors = @('三合一模式需要管理员权限（创建符号链接需要 SeCreateSymbolicLinkPrivilege）')
+                $obj | Add-Member -NotePropertyName reason -NotePropertyValue 'needs-admin' -Force
+                Write-Wv2Log '需要管理员权限：请用管理员窗口重跑' 'err'
+                Write-ResultAndExit -ResultObject $obj -Code 40
+            }
+            if ($lr.status -eq 'missing-source') {
+                $obj.status = 'failed'
+                $obj.errors = @('inbox 里缺少需要的文件：' + (@($lr.missing) -join ', '))
+                $obj | Add-Member -NotePropertyName reason -NotePropertyValue 'inbox-incomplete' -Force
+                $obj | Add-Member -NotePropertyName missing -NotePropertyValue @($lr.missing) -Force
+                Write-ResultAndExit -ResultObject $obj -Code 20
             }
             $obj.status = 'ok'
             Write-Wv2Log ("联动完成：{0}（链接 {1} / 实拷 {2}）" -f $Version, @($lr.linked).Count, @($lr.copied).Count) 'ok'

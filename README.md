@@ -92,6 +92,26 @@ WebView2Lite-Setup-<ver>-x64.exe /VERYSILENT /RESULT=<json>   静默，结果写
 > 注意 GitHub 的规则：**仓库连续 60 天没有提交活动，定时 workflow 会被自动停用**。这个仓库平时不会有提交，
 > 所以每两个月在 Actions 页手动跑一次（或随便提一个 commit）即可保活；也可以在 Actions 页看到 "disabled" 时一键重新启用。
 
+## 三合一模式（与系统自带组件共享文件，省 515 MiB）
+
+系统里有 `C:\Windows\System32\Microsoft-Edge-WebView`（257 文件 / 669 MiB，随 Windows 更新）。
+它和同版本 Edge 构建**逐字节相同**，所以运行时可以直接链过去，**0 新增占用**：
+
+```powershell
+.\tools\wv2lite.ps1 -Action Inbox                  # 只读报告：版本 / 组件目录 / 完整性 / 能否建链接
+.\tools\wv2lite.ps1 -Action Link -Link inbox       # 建立（管理员；版本自动取自系统组件）
+```
+
+**用符号链接，不是硬链接** —— hardlink 要求对目标文件有写属性权限，而那份数据只有 `TrustedInstaller` 能写（管理员提权也报拒绝访问，实测）。
+
+**代价（务必看）**：
+
+- 版本跟着系统组件走，比 Edge stable 落后约 1~2 个月；
+- 每次 Windows 更新换了组件、或你跑 `dism /cleanup-image` 清掉旧 WinSxS 之后，链接失效 → **浏览器会直接打不开**，需要重新对齐一次；
+- 建链接要管理员权限。
+
+沙箱兼容性已实测：`RendererAppContainer=true` 下 renderer 正常，`NtCreateSection` 白名单按解析后的 WinSxS 路径放行。详见 [设计说明 §5.7](docs/设计说明.md)。
+
 ## 目录结构
 
 ```
