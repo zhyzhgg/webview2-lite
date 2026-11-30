@@ -42,7 +42,7 @@ try {
         $exe = $p.ExecutablePath
         if (-not $exe -and $p.CommandLine -and ($p.CommandLine -match '^\s*"([^"]+\.exe)"')) { $exe = $matches[1] }
         if (-not $exe) { continue }
-        if (-not $exe.StartsWith($appRoot, [StringComparison]::OrdinalIgnoreCase)) { continue }
+        if (-not $exe.StartsWith($appRoot.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
         $count++
         $cur = [int]$p.ParentProcessId
         $hostName = '(未知宿主)'
@@ -57,6 +57,38 @@ try {
     }
     $kv.running = $count
     $kv.hosts = (($groups.GetEnumerator() | Sort-Object Value -Descending | ForEach-Object { "$($_.Key)($($_.Value))" }) -join ';')
+
+    # ---- 已注册版本（HKLM 32 视图；官方文档的两个检测位置之一）----
+    $clientKey = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+    try {
+        $pv = (Get-ItemProperty -LiteralPath $clientKey -ErrorAction Stop).pv
+        if ($pv) { $kv.registered = [string]$pv }
+    } catch { }
+
+    # ---- 已装版本目录（取最高版本号；没有就空）----
+    try {
+        $verDir = Get-ChildItem -LiteralPath $appRoot -Directory -ErrorAction SilentlyContinue |
+                  Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } |
+                  Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+        if ($verDir) { $kv.installed = $verDir.Name }
+    } catch { }
+
+    # ---- 上次安装选项（mode/version/harden/edgecore/blockedge）----
+    # 文件是无 BOM UTF-8，5.1 默认按 GBK 读会把中文路径读坏 → 显式 -Encoding UTF8
+    try {
+        $lastIni = Join-Path $env:ProgramData 'webview2-lite\last-options.ini'
+        if (Test-Path -LiteralPath $lastIni) {
+            foreach ($line in (Get-Content -LiteralPath $lastIni -Encoding UTF8 -ErrorAction SilentlyContinue)) {
+                if ($line -match '^\s*mode\s*=\s*(\S+)\s*$')        { $kv.lastmode = $matches[1] }
+                elseif ($line -match '^\s*version\s*=\s*(\S+)\s*$') { $kv.lastversion = $matches[1] }
+                elseif ($line -match '^\s*harden\s*=\s*(\d)\s*$')   { $kv.lastharden = [int]$matches[1] }
+                elseif ($line -match '^\s*edgecore\s*=\s*(\S+)\s*$') {
+                    $kv.lastedgecore = if ($matches[1] -eq 'auto') { 1 } else { 0 }
+                }
+                elseif ($line -match '^\s*blockedge\s*=\s*(\d)\s*$') { $kv.lastblockedge = [int]$matches[1] }
+            }
+        }
+    } catch { }
 
     # 服务启动类型（Start=4 即 Disabled）
     $svcParts = @()
@@ -114,7 +146,7 @@ try {
     $candRoots = New-Object System.Collections.ArrayList
     $lastIni0 = Join-Path $env:ProgramData 'webview2-lite\last-options.ini'
     if (Test-Path -LiteralPath $lastIni0) {
-        foreach ($line in (Get-Content -LiteralPath $lastIni0 -ErrorAction SilentlyContinue)) {
+        foreach ($line in (Get-Content -LiteralPath $lastIni0 -Encoding UTF8 -ErrorAction SilentlyContinue)) {
             if ($line -match '^\s*edgeroot\s*=\s*(.+)$') { [void]$candRoots.Add($matches[1].Trim()); break }
         }
     }

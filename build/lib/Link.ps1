@@ -69,7 +69,7 @@ function Resolve-Wv2EdgeRootAuto {
       .DESCRIPTION
         先看上次记住的路径，再扫几个常见位置与各盘的顶层目录；找不到就返回 $null（调用方降级为完整副本）。
     #>
-    param([Parameter(Mandatory)][string]$Version)
+    param([Parameter(Mandatory)][string]$Version, [string]$InstallRoot)
     $cands = New-Object System.Collections.Generic.List[string]
 
     $saved = Join-Path $script:Wv2StateDir 'last-options.ini'
@@ -91,6 +91,10 @@ function Resolve-Wv2EdgeRootAuto {
                         Where-Object { $_.Name -match 'Edge|App|Apps|Portable|Tools' })) { $cands.Add($d.FullName) }
     }
 
+    # 跨卷的候选即使命中也没用（建不了硬链接），先记下来当兜底
+    $fallback = $null
+    $wantVol = if ($InstallRoot) { Get-Wv2VolumeRoot -Path $InstallRoot } else { $null }
+
     foreach ($c in $cands) {
         if ([string]::IsNullOrWhiteSpace($c) -or -not (Test-Path -LiteralPath $c)) { continue }
         $edgeDirs = New-Object System.Collections.ArrayList
@@ -101,14 +105,24 @@ function Resolve-Wv2EdgeRootAuto {
         foreach ($ed in $edgeDirs) {
             if (Test-Path -LiteralPath (Join-Path (Join-Path $ed $Version) 'msedge.dll')) {
                 $root = Split-Path -Parent $ed
-                Write-Wv2Log ("自动找到同版本便携 Edge：{0}" -f $root) 'ok'
-                return $root
+                if (-not $wantVol -or (Get-Wv2VolumeRoot -Path $root) -eq $wantVol) {
+                    Write-Wv2Log ("自动找到同版本便携 Edge：{0}" -f $root) 'ok'
+                    return $root
+                }
+                if (-not $fallback) { $fallback = $root }
             }
         }
         if (Test-Path -LiteralPath (Join-Path (Join-Path $c $Version) 'msedge.dll')) {
-            Write-Wv2Log ("自动找到同版本便携 Edge：{0}" -f $c) 'ok'
-            return $c
+            if (-not $wantVol -or (Get-Wv2VolumeRoot -Path $c) -eq $wantVol) {
+                Write-Wv2Log ("自动找到同版本便携 Edge：{0}" -f $c) 'ok'
+                return $c
+            }
+            if (-not $fallback) { $fallback = $c }
         }
+    }
+    if ($fallback) {
+        Write-Wv2Log ("只找到跨卷的便携 Edge：{0}（无法建硬链接，将由上层降级为完整副本）" -f $fallback) 'warn'
+        return $fallback
     }
     return $null
 }
@@ -207,8 +221,13 @@ function Install-Wv2LinkedRuntime {
 
     # 目录存在 + 版本一致 ≠ 已经是联动：可能只是完整副本（安装器铺的）。
     # 抽查几个"应链接"的文件，硬链接数必须 >= 2，否则视为需要重建。
+    # 先看 .linked 标记：有标记且文件齐 → 直接认定已联动，连 fsutil 抽查都省（少起 5 个外部进程）
+    $marker = Join-Path $target '.linked'
+    $markerOk = (Test-Path -LiteralPath $marker) -and
+                (@(Get-ChildItem -LiteralPath $target -Recurse -File -ErrorAction SilentlyContinue).Count -ge @($profile.files).Count)
+
     $looksLinked = $false
-    if (Test-Path -LiteralPath $target) {
+    if (-not $markerOk -and (Test-Path -LiteralPath $target)) {
         $sample = @($profile.files | Where-Object { $_.linkMode -eq 'link' } | Select-Object -First 5)
         $looksLinked = $true
         foreach ($f in $sample) {
@@ -217,9 +236,6 @@ function Install-Wv2LinkedRuntime {
             if ((Get-Wv2HardLinkCount -Path $fp) -lt 2) { $looksLinked = $false; break }
         }
     }
-    # 联动成功会写 .linked 标记：有标记 + 文件齐 → 直接认定已联动，连抽查都省了，绝不碰目录
-    $marker = Join-Path $target '.linked'
-    $markerOk = (Test-Path -LiteralPath $marker) -and (@(Get-ChildItem -LiteralPath $target -Recurse -File -ErrorAction SilentlyContinue).Count -ge @($profile.files).Count)
 
     # -SkipRegistry（测试/离线场景）下没有注册表可比，只看文件状态
     $regOk = $false
@@ -326,6 +342,12 @@ function Install-Wv2LinkedRuntime {
                     # 什么都没换成：别再声称"链接了 27 个"，否则结果 JSON 会骗调用方
                     $result.linked = @()
                     $result.copied = @()
+                    # 目录内容没动过、且完整 → 按契约把 pv 指过来（否则调用方拿到 pv 仍旧值）
+                    $existing = @(Get-ChildItem -LiteralPath $target -Recurse -File -ErrorAction SilentlyContinue).Count
+                    if (-not $SkipRegistry -and $existing -ge @($profile.files).Count) {
+                        Write-Wv2ClientRegistry -Version $Version -Location $InstallRoot
+                        $result | Add-Member -NotePropertyName pvFlipped -NotePropertyValue $true -Force
+                    }
                     $result.status = 'skipped-inuse'
                     return $result
                 }

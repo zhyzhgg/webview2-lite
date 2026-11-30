@@ -87,6 +87,7 @@ if (-not $libDir) { throw "找不到 lib 目录（查找过：$($candidates -joi
 . (Join-Path $libDir 'Install.ps1')
 . (Join-Path $libDir 'Link.ps1')
 
+$script:Wv2Quiet = [bool]$Quiet
 $logPath = Join-Path $script:Wv2StateDir ('logs\wv2lite-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
 Initialize-Wv2Log -Path $logPath
 
@@ -240,12 +241,16 @@ try {
             # 可选：铺文件之前先把官方运行时清掉（安装器在 ssInstall 里已单独跑过一次，
             # 这里是为了让面板/脚本走 CLI 时也有同样能力）
             if ($PurgeOfficial -and -not $AlreadyPlaced) {
-                $pr = Invoke-Wv2PurgeOfficial -InstallRoot $InstallRoot -WhatIf:$WhatIf
+                $pr = Invoke-Wv2PurgeOfficial -InstallRoot $InstallRoot -Force:$Force -WhatIf:$WhatIf
                 $obj | Add-Member -NotePropertyName purgedOfficial -NotePropertyValue $pr.status -Force
             }
 
             if ($AlreadyPlaced) {
                 if (-not (Test-Path -LiteralPath $obj.installedPath)) { throw "文件未就位：$($obj.installedPath)" }
+                # 记下装之前注册的版本（供面板判断"从哪一版升上来"），并给出 mode 默认值
+                $priorReg = Get-Wv2RegisteredVersion
+                if ($priorReg) { $obj.previousVersion = $priorReg.version }
+                $obj.mode = 'full'
                 $n = @(Get-ChildItem -LiteralPath $obj.installedPath -Recurse -File -ErrorAction SilentlyContinue).Count
                 $expect = @((Get-Wv2Profile -Version $Version).files).Count
                 if ($n -lt $expect) {
@@ -294,7 +299,7 @@ try {
                         version       = $Version
                         services      = @($opt.undo | Where-Object { (Has-Prop $_ 'name') -and -not (Has-Prop $_ 'view') -and -not (Has-Prop $_ 'path') })
                         tasks         = @($opt.undo | Where-Object { (Has-Prop $_ 'path') -and (Has-Prop $_ 'name') -and -not (Has-Prop $_ 'view') })
-                        policies      = @($opt.undo | Where-Object { (Has-Prop $_ 'view') -and (Has-Prop $_ 'name') })
+                        policies      = @($opt.undo | Where-Object { (Has-Prop $_ 'view') -and (Has-Prop $_ 'name') -and -not (Has-Prop $_ 'key') })
                         dirs          = @($opt.undo | Where-Object { (Has-Prop $_ 'path') -and -not (Has-Prop $_ 'name') })
                         regvalues     = @($opt.undo | Where-Object { Has-Prop $_ 'key' })
                     })
@@ -312,7 +317,7 @@ try {
             if (-not $WhatIf) {
                 # 可选：装完顺带改成硬链接（-Link auto 自动找同版本便携 Edge；也可直接给路径）
                 if ($Link -and $Link -ne 'off') {
-                    $edgeRoot = if ($Link -eq 'auto') { Resolve-Wv2EdgeRootAuto -Version $Version } else { $Link }
+                    $edgeRoot = if ($Link -eq 'auto') { Resolve-Wv2EdgeRootAuto -Version $Version -InstallRoot $InstallRoot } else { $Link }
                     if (-not $edgeRoot) {
                         Write-Wv2Log '没找到同版本便携 Edge，保持完整副本（不影响使用）' 'warn'
                     } else {
@@ -368,7 +373,16 @@ try {
                 Write-ResultAndExit -ResultObject $obj -Code 41
             }
             if ($sum.total -gt 0 -and $Close) {
-                [void](Stop-Wv2RunningProcesses -Mode $(if ($ForceClose) { 'force' } else { 'graceful' }) -TimeoutSec 8)
+                $g = Stop-Wv2RunningProcesses -Mode $(if ($ForceClose) { 'force' } else { 'graceful' }) -TimeoutSec 8
+                if ($g.totalAfter -gt 0) {
+                    $obj = New-Wv2Result -Action 'uninstall'
+                    $obj.running = @($g.totalAfter)
+                    $obj.status = 'failed'
+                    $obj.errors = @('仍有程序在使用 WebView2（托盘程序常忽略关闭请求）')
+                    $obj | Add-Member -NotePropertyName reason -NotePropertyValue 'running-apps' -Force
+                    Write-Wv2Log '卸载中止：仍有进程占用运行时；如需强制，请加 -ForceClose' 'err'
+                    Write-ResultAndExit -ResultObject $obj -Code 41
+                }
             }
             # 先还原封堵（策略/ACL/服务），再删运行时；-KeepBlocking 则保留（卸了也不让 Edge 回来）
             if (-not $KeepBlocking) {
@@ -403,7 +417,7 @@ try {
                     createdAt     = (Get-Date).ToString('o')
                     services      = @($opt.undo | Where-Object { (Has-Prop $_ 'name') -and -not (Has-Prop $_ 'view') -and -not (Has-Prop $_ 'path') })
                     tasks         = @($opt.undo | Where-Object { (Has-Prop $_ 'path') -and (Has-Prop $_ 'name') -and -not (Has-Prop $_ 'view') })
-                    policies      = @($opt.undo | Where-Object { (Has-Prop $_ 'view') -and (Has-Prop $_ 'name') })
+                    policies      = @($opt.undo | Where-Object { (Has-Prop $_ 'view') -and (Has-Prop $_ 'name') -and -not (Has-Prop $_ 'key') })
                     dirs          = @($opt.undo | Where-Object { (Has-Prop $_ 'path') -and -not (Has-Prop $_ 'name') })
                     regvalues     = @($opt.undo | Where-Object { Has-Prop $_ 'key' })
                 })
@@ -483,7 +497,7 @@ try {
                 Write-Wv2Log '需要管理员权限' 'err'
                 Write-ResultAndExit -ResultObject $obj -Code 40
             }
-            $pr = Invoke-Wv2PurgeOfficial -InstallRoot $InstallRoot -WhatIf:$WhatIf
+            $pr = Invoke-Wv2PurgeOfficial -InstallRoot $InstallRoot -Force:$Force -WhatIf:$WhatIf
             $obj = New-Wv2Result -Action 'purge'
             $obj.status = 'ok'
             $obj | Add-Member -NotePropertyName purgedOfficial -NotePropertyValue $pr.status -Force
@@ -559,11 +573,10 @@ try {
                         $obj | Add-Member -NotePropertyName reason -NotePropertyValue 'running-apps' -Force
                         Write-ResultAndExit -ResultObject $obj -Code 41
                     }
-                } elseif ($targetInUse -and -not $WhatIf) {
-                    $obj.status = 'failed'; $obj.errors = @('目标版本目录已被占用（覆盖需要先关闭程序）')
-                    $obj | Add-Member -NotePropertyName reason -NotePropertyValue 'running-apps' -Force
-                    Write-Wv2Log '已中止：目标目录正被使用，请加 -Close 或换新版本目录' 'err'
-                    Write-ResultAndExit -ResultObject $obj -Code 41
+                } elseif ($targetInUse) {
+                    # 不再在这里拦成失败：目录被占用时 Link 会"保留现状 + 按契约翻 pv"，
+                    # 只有实在换不上去才降级（返回 link-skipped-inuse / 退出码 0）
+                    Write-Wv2Log '目标目录正被占用，交给联动逻辑处理（保留现状，必要时跳过本次去重）' 'warn'
                 } else {
                     Write-Wv2Log '目标目录没有进程占用，继续（不打断其它程序）' 'warn'
                 }
@@ -648,7 +661,9 @@ try {
             if (-not $UndoPath) {
                 $dir = Join-Path $script:Wv2StateDir 'undo'
                 if (Test-Path -LiteralPath $dir) {
-                    $UndoPath = (Get-ChildItem -LiteralPath $dir -Filter 'undo-*.json' | Sort-Object Name -Descending | Select-Object -First 1).FullName
+                    $latest = Get-ChildItem -LiteralPath $dir -Filter 'undo-*.json' -ErrorAction SilentlyContinue |
+                              Sort-Object Name -Descending | Select-Object -First 1
+                    if ($latest) { $UndoPath = $latest.FullName }
                 }
             }
             if (-not $UndoPath) { throw '找不到 undo 记录（-UndoPath 未给且目录为空）' }

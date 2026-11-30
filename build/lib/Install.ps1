@@ -216,7 +216,8 @@ function Write-Wv2LastOptions {
         ("edgeroot=" + $(if ($EdgeRoot) { $EdgeRoot } else { '' }))
         ("savedAt=" + (Get-Date).ToString('o'))
     )
-    [IO.File]::WriteAllText((Join-Path $dir 'last-options.ini'), (($lines -join "`r`n") + "`r`n"), (New-Object System.Text.ASCIIEncoding))
+    # UTF-8 无 BOM：ASCIIEncoding 会把中文路径写成 ???；读侧已统一 -Encoding UTF8
+    [IO.File]::WriteAllText((Join-Path $dir 'last-options.ini'), (($lines -join "`r`n") + "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
 }
 
 function Get-Wv2InstalledVersions {
@@ -320,7 +321,7 @@ function Install-Wv2Runtime {
 
     # 旧版本清理（只留最近 KeepOld 个，含本次）
     $removed = @(Remove-Wv2OldVersions -InstallRoot $InstallRoot -KeepOld $KeepOld)
-    $result | Add-Member -NotePropertyName removedVersions -NotePropertyValue @($removed) -Force
+    $result.removedVersions = @($removed)
 
     $result.status = 'ok'
     return $result
@@ -369,6 +370,10 @@ function Invoke-Wv2PurgeOfficial {
         status = absent | purged | skipped-self | skipped-inuse | failed
     #>
     param([string]$InstallRoot, [switch]$Force, [switch]$WhatIf)
+    # @() 是定长数组，.Add() 会抛 "Collection was of a fixed size"（PS 5.1 同样）→ 用 ArrayList 收集
+    $entriesOut = New-Object System.Collections.ArrayList
+    $dirsOut = New-Object System.Collections.ArrayList
+    $errsOut = New-Object System.Collections.ArrayList
     $result = [pscustomobject]@{
         status         = 'absent'
         method         = ''
@@ -464,7 +469,7 @@ function Invoke-Wv2PurgeOfficial {
                 if ($proc.ExitCode -in 0, 3010) { break }
             } catch {
                 Write-Wv2Log ("调用失败：{0}" -f $_.Exception.Message) 'warn'
-                [void]$result.errors.Add($_.Exception.Message)
+                [void]$errsOut.Add($_.Exception.Message)
             }
         }
 
@@ -486,8 +491,8 @@ function Invoke-Wv2PurgeOfficial {
     $result.method = 'manual'
     foreach ($e in $official) {
         if ($WhatIf) { Write-Wv2Log ("[计划] 删除官方卸载条目：{0}（视图 {1}）" -f $e.displayName, $e.view) ; continue }
-        try { Remove-Wv2UninstallEntry -View $e.view -Key $e.key; Write-Wv2Log ("已删除卸载条目：{0}" -f $e.key) 'ok'; [void]$result.removedEntries.Add($e.key) }
-        catch { Write-Wv2Log ("删卸载条目失败：{0}" -f $_.Exception.Message) 'warn'; [void]$result.errors.Add($_.Exception.Message) }
+        try { Remove-Wv2UninstallEntry -View $e.view -Key $e.key; Write-Wv2Log ("已删除卸载条目：{0}" -f $e.key) 'ok'; [void]$entriesOut.Add($e.key) }
+        catch { Write-Wv2Log ("删卸载条目失败：{0}" -f $_.Exception.Message) 'warn'; [void]$errsOut.Add($_.Exception.Message) }
     }
     $anyInUse = $false
     foreach ($d in $dirs) {
@@ -500,7 +505,7 @@ function Invoke-Wv2PurgeOfficial {
         try {
             Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction Stop
             Write-Wv2Log ("已删除版本目录：{0}" -f $d.Name) 'ok'
-            [void]$result.removedDirs.Add($d.Name)
+            [void]$dirsOut.Add($d.Name)
         } catch {
             # 只读/权限：清属性、夺所有权后再试一次
             try {
@@ -509,10 +514,10 @@ function Invoke-Wv2PurgeOfficial {
                 & icacls.exe $d.FullName /grant '*S-1-5-32-544:(OI)(CI)F' /T /C *> $null
                 Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction Stop
                 Write-Wv2Log ("已删除版本目录（重试成功）：{0}" -f $d.Name) 'ok'
-                [void]$result.removedDirs.Add($d.Name)
+                [void]$dirsOut.Add($d.Name)
             } catch {
                 Write-Wv2Log ("删除版本目录失败：{0}（{1}）" -f $d.Name, $_.Exception.Message) 'warn'
-                [void]$result.errors.Add($_.Exception.Message)
+                [void]$errsOut.Add($_.Exception.Message)
             }
         }
     }
@@ -522,8 +527,12 @@ function Invoke-Wv2PurgeOfficial {
         try { Remove-Wv2ClientRegistry } catch { }
     }
 
+    $result.removedEntries = @($entriesOut)
+    $result.removedDirs = @($dirsOut)
+    $result.errors = @($errsOut)
+
     if ($anyInUse) { $result.status = 'skipped-inuse' }
-    elseif ($result.errors.Count -gt 0 -and @($result.removedDirs).Count -eq 0 -and @($result.removedEntries).Count -eq 0) { $result.status = 'failed' }
+    elseif (@($errsOut).Count -gt 0 -and @($dirsOut).Count -eq 0 -and @($entriesOut).Count -eq 0) { $result.status = 'failed' }
     else { $result.status = 'purged' }
     Write-Wv2Log ("官方运行时清理结果：{0}（方式 {1}）" -f $result.status, $result.method) $(if ($result.status -eq 'purged') { 'ok' } else { 'warn' })
     return $result

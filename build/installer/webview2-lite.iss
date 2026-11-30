@@ -84,7 +84,7 @@ var
   DetHosts, DetServices, DetRegistered, DetInstalled, DetEdgeVer, DetLastMode, DetLastVersion,
   DetPortableRoot, DetPortableVer: String;
   RepairMode: Boolean;
-  ProbeStarted, ProbeDone, PurgeRan, UpToDateOnly: Boolean;
+  ProbeStarted, ProbeDone, PurgeRan, OptSynced, UpToDateOnly: Boolean;
 
 { ---------------- 小工具（必须定义在使用之前） ---------------- }
 function Pick(const Cond: Boolean; const A, B: String): String;
@@ -177,6 +177,8 @@ function NeedPayload: Boolean;
 var
   Base: String;
 begin
+  { /FORCE 就是"我要重铺一遍"，别拦它 }
+  if ParamBool('FORCE', False) then begin Result := True; Exit; end;
   Base := ExpandConstant('{app}\Application\{#MyVersion}');
   Result := not (
     FileExists(Base + '\msedge.dll') and
@@ -305,21 +307,42 @@ begin
 end;
 
 { ---------------- 结果落盘（/RESULT= 指定） ---------------- }
+{ JSON 字符串转义：契约要求 /RESULT= 也是 JSON，不能直接拼键值对 }
+function JsonEsc(const S: String): String;
+var
+  I: Integer;
+  C: Char;
+begin
+  Result := '';
+  for I := 1 to Length(S) do
+  begin
+    C := S[I];
+    if (C = '"') or (C = '\') then Result := Result + '\' + C
+    else if C = #13 then Result := Result + '\r'
+    else if C = #10 then Result := Result + '\n'
+    else if C = #9 then Result := Result + '\t'
+    else if Ord(C) < 32 then Result := Result + ' '
+    else Result := Result + C;
+  end;
+end;
+
 procedure WriteResultKV(const Status, Reason: String);
 var
   Path: String;
+  Json: String;
 begin
   Path := Param('RESULT', '');
   if Path = '' then Exit;
-  SaveStringToFile(Path,
-    'schemaVersion=1' + #13#10 +
-    'tool=webview2-lite' + #13#10 +
-    'action=install' + #13#10 +
-    'status=' + Status + #13#10 +
-    'reason=' + Reason + #13#10 +
-    'version=' + MyVer + #13#10 +
-    'previousVersion=' + DetInstalled + #13#10 +
-    'finishedAt=' + GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':') + #13#10, False);
+  Json := '{"schemaVersion":1' +
+          ',"tool":"webview2-lite"' +
+          ',"action":"install"' +
+          ',"status":"' + JsonEsc(Status) + '"' +
+          ',"reason":"' + JsonEsc(Reason) + '"' +
+          ',"version":"' + JsonEsc(MyVer) + '"' +
+          ',"previousVersion":"' + JsonEsc(DetInstalled) + '"' +
+          ',"finishedAt":"' + GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':') + '"}' + #13#10;
+  ForceDirectories(ExtractFileDir(Path));
+  SaveStringToFile(Path, Json, False);
 end;
 
 { ---------------- 优化选项页 ---------------- }
@@ -535,6 +558,19 @@ begin
   ChkLink.Visible := (DetPortableVer = MyVer);
   ChkLink.Enabled := (DetPortableVer = MyVer);
   ChkLink.Checked := (DetPortableVer = MyVer);
+
+  { 单选框是探测前建的（那时 DetEdge=0，默认选中"删除"），首次刷新时按最终判定同步一次，
+    只在第一次做，用户手动改过之后不再覆盖 }
+  if not OptSynced then
+  begin
+    OptSynced := True;
+    case EffectiveOptMode of
+      'disable': RdoDisable.Checked := True;
+      'keep', 'none': RdoKeep.Checked := True;
+    else
+      RdoDelete.Checked := True;
+    end;
+  end;
 end;
 
 procedure InitializeWizard;
@@ -603,7 +639,12 @@ var
   OptMode, EdgeCoreMode: String;
 begin
   OptMode := EffectiveOptMode;
-  if (RdoDelete <> nil) then OptMode := SelectedOptMode;
+  { 静默模式没有页面交互：控件默认值是"探测前"算出来的，直接看开关才正确 }
+  if (not WizardSilent) and (RdoDelete <> nil) then OptMode := SelectedOptMode;
+
+  { 显式 /OPTIMIZE=none（或 /UPDATE=none）不能被单选框吞成 keep }
+  if (Lowercase(Trim(Param('OPTIMIZE', ''))) = 'none') or (Lowercase(Trim(Param('UPDATE', ''))) = 'none') then
+    OptMode := 'none';
 
   EdgeCoreMode := EffectiveEdgeCore;
   { 静默模式没有页面交互：控件在 CreateOptPage 时用的是"探测前"的默认值，
@@ -624,7 +665,7 @@ begin
 
   if WizardSilent then
   begin
-    if ParamBool('BLOCKEDGE', True) then Result := Result + ' -BlockEdge';
+    if ParamBool('BLOCKEDGE', DetLastBlockEdge <> 0) then Result := Result + ' -BlockEdge';
     if ParamBool('HARDEN', EffectiveHarden) then Result := Result + ' -Harden';
   end
   else
@@ -636,16 +677,13 @@ begin
   if ParamBool('NOPROGRAMDATA', False) then
     Result := Result + ' -NoProgramData';
 
-  if (DetRunning > 0) then
-  begin
-    if (ChkClose <> nil) and ChkClose.Checked then
-      Result := Result + ' -Close -ForceClose'
-    else
-    begin
-      if ParamBool('CLOSE', False) then Result := Result + ' -Close';
-      if ParamBool('FORCECLOSE', False) then Result := Result + ' -Close -ForceClose';
-    end;
-  end;
+  { 显式传入的 /CLOSE、/FORCECLOSE 不受探测时机影响（铺文件期间可能才刚启动程序） }
+  if ParamBool('FORCECLOSE', False) then
+    Result := Result + ' -Close -ForceClose'
+  else if ParamBool('CLOSE', False) then
+    Result := Result + ' -Close'
+  else if (DetRunning > 0) and (ChkClose <> nil) and ChkClose.Checked then
+    Result := Result + ' -Close -ForceClose';
 
   { 联动：非静默看勾选，静默看 /LINK=off }
   if WizardSilent then

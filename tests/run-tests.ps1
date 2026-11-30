@@ -135,6 +135,29 @@ Test-Case 'A16 安装器：ssInstall 先清官方（/PURGE 默认开），卸载
     Assert-True ($cli -match '\[switch\]\$KeepBlocking') '提供 -KeepBlocking 保留封堵'
 }
 
+Test-Case 'A18 probe 端到端：七字段必须真的有值（漏赋值曾让安装器判定全失效）' {
+    $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $out = Join-Path $env:TEMP ('wv2probe-' + [guid]::NewGuid().ToString('n').Substring(0, 6) + '.ini')
+    try {
+        & $ps51 -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repoRoot 'tools\wv2probe.ps1') -Out $out *> $null
+        Assert-True (Test-Path -LiteralPath $out) 'probe 应产出 INI'
+        $kv = @{}
+        foreach ($line in (Get-Content -LiteralPath $out -Encoding UTF8)) {
+            if ($line -match '^([A-Za-z0-9_]+)=(.*)$') { $kv[$matches[1]] = $matches[2] }
+        }
+        foreach ($k in 'registered', 'installed', 'lastmode', 'lastversion', 'lastharden', 'lastedgecore', 'lastblockedge', 'elapsedMs') {
+            Assert-True ($kv.ContainsKey($k)) ('probe 输出缺少字段：' + $k)
+        }
+        $app = 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application'
+        if ((Test-Path -LiteralPath $app) -and @(Get-ChildItem $app -Directory -ErrorAction SilentlyContinue).Count -gt 0) {
+            Assert-True ($kv['installed'] -ne '') '装了运行时，installed 不能为空'
+            Assert-True ($kv['registered'] -ne '') '装了运行时，registered 不能为空'
+        }
+    } finally {
+        Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Test-Case 'A17 清理官方：参数写法/成功码/占用保护/按用户安装都覆盖（对齐社区实现）' {
     $inst = Get-Content -LiteralPath (Join-Path $repoRoot 'build\lib\Install.ps1') -Raw
     # 两种产品名写法现实中都在用（--msedgewebview2 与 --msedgewebview），必须都试
@@ -312,6 +335,83 @@ Test-Case 'B15 撤销记录按时间倒序；-All 能一路还原到最早一份
         Assert-True $true '应能走完（不抛异常）'
     } finally {
         Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Test-Case 'B17 清理官方：没有卸载器时走手动清理且不崩（定长数组 .Add 曾在此炸）' {
+    $root = Join-Path $env:TEMP ('wv2purge2-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
+    try {
+        $ver = Join-Path $root '999.0.0.2'
+        New-Item -ItemType Directory -Force -Path $ver | Out-Null
+        [IO.File]::WriteAllBytes((Join-Path $ver 'msedge.dll'), [byte[]](1..32))
+        $r = Invoke-Wv2PurgeOfficial -InstallRoot $root -Force      # 故意不给 -WhatIf：要真走手动清理
+        Assert-True (@('purged', 'skipped-inuse', 'failed') -contains $r.status) ('实际：' + $r.status)
+        Assert-Equal 'manual' $r.method '没有 setup.exe 时应走手动清理'
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $ver 'msedge.dll'))) '版本目录应被删除'
+        Assert-True (@($r.removedDirs).Count -ge 1) 'removedDirs 应记录（能记录说明 ArrayList 没炸）'
+    } finally {
+        Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Test-Case 'B18 还原兼容老版 undo（缺 imagePath / regvalues 也不崩）' {
+    $f = Join-Path $env:TEMP ('undo-old-' + [guid]::NewGuid().ToString('n').Substring(0, 6) + '.json')
+    try {
+        $obj = [pscustomobject]@{
+            schemaVersion = 1
+            tasks    = @()
+            dirs     = @()
+            services = @([pscustomobject]@{ name = 'edgeupdate'; existed = $true; startType = 'Manual'; deleted = $true })
+            policies = @([pscustomobject]@{ view = '64'; name = 'UpdateDefault'; existed = $false })
+        }
+        Write-Wv2Json -Path $f -Object $obj
+        Undo-Wv2Optimize -UndoPath $f -WhatIf
+        Assert-True $true '老 schema 不应抛异常（StrictMode 下取缺失属性会崩）'
+    } finally {
+        Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Test-Case 'B19 CLI Install -WhatIf 正常返回且带 removedVersions（漏属性曾崩成退出码 2）' {
+    $root = Join-Path $env:TEMP ('wv2inst-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
+    try {
+        $stage = Join-Path $root 'stage'
+        New-Item -ItemType Directory -Force -Path $stage | Out-Null
+        $profile = Get-Wv2Profile -Version $fixtureVer
+        foreach ($f in $profile.files) {
+            $d = Join-Path $stage $f.target
+            $dd = Split-Path -Parent $d
+            if (-not (Test-Path -LiteralPath $dd)) { New-Item -ItemType Directory -Force -Path $dd | Out-Null }
+            [IO.File]::WriteAllBytes($d, [byte[]](1..8))
+        }
+        $json = Join-Path $root 'r.json'
+        & (Join-Path $repoRoot 'tools\wv2lite.ps1') -Action Install -StageDir $stage -Version $fixtureVer `
+            -InstallRoot (Join-Path $root 'app') -SkipOptimize -SkipRegistry -AllowRunning -WhatIf -Result $json -Quiet *> $null
+        Assert-Equal 0 $LASTEXITCODE 'WhatIf 安装应成功'
+        $r = Read-Wv2Json -Path $json
+        Assert-True ($null -ne $r.PSObject.Properties['removedVersions']) '结果 JSON 必须有 removedVersions'
+    } finally {
+        Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Test-Case 'B20 undo 分类互斥：DoNotUpdate 只算 regvalues，不算 policies' {
+    $cli = Get-Content -LiteralPath (Join-Path $repoRoot 'tools\wv2lite.ps1') -Raw
+    Assert-True ($cli.Contains("-and -not (Has-Prop `$_ 'key')")) 'policies 过滤要排除带 key 的 regvalue 条目'
+}
+
+Test-Case 'B21 last-options 中文路径往返不损坏（ASCIIEncoding 会写成 ???）' {
+    $cn = Join-Path $env:TEMP '便携测试'
+    New-Item -ItemType Directory -Force -Path $cn | Out-Null
+    try {
+        Write-Wv2LastOptions -Mode 'delete' -Harden $true -EdgeCore 'skip' -BlockEdge $true -Version '1.2.3.4' -EdgeRoot $cn
+        $ini = Join-Path $script:Wv2StateDir 'last-options.ini'
+        Assert-True (Test-Path -LiteralPath $ini) 'last-options.ini 应生成'
+        $txt = Get-Content -LiteralPath $ini -Raw -Encoding UTF8
+        Assert-True ($txt -match [regex]::Escape($cn)) ('中文 EdgeRoot 应原样保留；实际：' + $txt.Trim())
+        Assert-True ($txt -notmatch '\?\?\?') '不应出现 ???'
+    } finally {
+        Remove-Item -LiteralPath $cn -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -746,9 +846,9 @@ if ($installedDirs.Count -eq 0) {
 # 清理构造级临时目录
 if (Test-Path -LiteralPath $fixtureRoot) { Remove-Item -LiteralPath $fixtureRoot -Recurse -Force -ErrorAction SilentlyContinue }
 
+# 收尾：清掉测试状态目录（必须放在 exit 之前，否则永远执行不到）
+if ($script:testStateDir) { Remove-Item -LiteralPath $script:testStateDir -Recurse -Force -ErrorAction SilentlyContinue }
+
 Write-Host ("`n=== 结果：通过 {0} / 失败 {1} / 跳过 {2} ===" -f $script:Pass, $script:Fail, $script:Skipped) `
     $(if ($script:Fail -eq 0) { 'Green' } else { 'Red' })
 if ($script:Fail -gt 0) { exit 1 } else { exit 0 }
-
-# 收尾：清掉测试状态目录
-if ($script:testStateDir) { Remove-Item -LiteralPath $script:testStateDir -Recurse -Force -ErrorAction SilentlyContinue }

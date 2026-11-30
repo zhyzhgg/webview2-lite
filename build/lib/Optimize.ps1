@@ -21,7 +21,10 @@ function Open-Wv2RegKey {
     param([ValidateSet('32', '64')][string]$View, [Parameter(Mandatory)][string]$Key, [switch]$Writable)
     $rv = if ($View -eq '32') { [Microsoft.Win32.RegistryView]::Registry32 } else { [Microsoft.Win32.RegistryView]::Registry64 }
     $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, $rv)
-    return $base.OpenSubKey($Key, [bool]$Writable)
+    try {
+        # 只返回子键；base 必须释放，否则长驻调用会积累句柄（子键在 base 关闭后仍有效）
+        return $base.OpenSubKey($Key, [bool]$Writable)
+    } finally { $base.Close() }
 }
 
 function Get-Wv2PolicyValue {
@@ -192,9 +195,17 @@ function Get-Wv2OptimizeState {
     })
 
     $edgeCore = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft\EdgeCore'
+    # 写入时两个视图都写，读取也要两个都看，否则 64 视图被改回也不会报欠账
     $blockVal = $null
-    $k = Open-Wv2RegKey -View '32' -Key 'SOFTWARE\Microsoft\EdgeUpdate'
-    if ($k) { try { $blockVal = $k.GetValue('DoNotUpdateToEdgeWithChromium', $null) } finally { $k.Close() } }
+    foreach ($v in '32', '64') {
+        $k = Open-Wv2RegKey -View $v -Key 'SOFTWARE\Microsoft\EdgeUpdate'
+        if (-not $k) { continue }
+        try {
+            $v32 = $k.GetValue('DoNotUpdateToEdgeWithChromium', $null)
+            if ($null -ne $v32 -and [int]$v32 -eq 1) { $blockVal = 1; break }
+            if ($null -eq $blockVal) { $blockVal = $v32 }
+        } finally { $k.Close() }
+    }
 
     # 两组目标分开算：
     #   frozen  = 「把 WebView2 冻在已装版本、不让更新器覆盖」——这是本项目的主目标
@@ -331,13 +342,23 @@ function Invoke-Wv2Optimize {
     if ($upd.Count -gt 0) {
         if ($WhatIf) { Write-Wv2Log ("[计划] 结束 $($upd.Count) 个 MicrosoftEdgeUpdate.exe 进程") }
         else {
-            $g = Stop-Wv2RunningProcesses -Mode force -IncludeUpdater -TimeoutSec 2
-            $changes.processes = @($g.closed | Where-Object { $_.host -eq 'MicrosoftEdgeUpdate.exe' })
+            # 只结束更新器本身。走 Stop-Wv2RunningProcesses 会先 CloseMainWindow 关掉
+            # 所有用 WebView2 的宿主应用（并对 webview 进程强杀），代价远大于收益。
+            $killed = New-Object System.Collections.ArrayList
+            foreach ($u in $upd) {
+                try {
+                    if (-not (Get-Process -Id $u.pid -ErrorAction SilentlyContinue)) { continue }
+                    Stop-Process -Id $u.pid -Force -ErrorAction Stop
+                    [void]$killed.Add([pscustomobject]@{ pid = $u.pid; host = 'MicrosoftEdgeUpdate.exe'; how = 'force' })
+                } catch { Write-Wv2Log ("结束更新器进程失败（PID {0}）：{1}" -f $u.pid, $_.Exception.Message) 'warn' }
+            }
+            $changes.processes = @($killed)
         }
     }
 
-    # L3 计划任务
+    # L3 计划任务（keep = 不动服务和任务，所以这里也要受 Mode 控制）
     $taskChanges = New-Object System.Collections.ArrayList
+    if ($Mode -eq 'delete' -or $Mode -eq 'disable') {
     for ($pass = 1; $pass -le 3; $pass++) {
         $ts = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'MicrosoftEdgeUpdateTask*' })
         if ($ts.Count -eq 0) { break }
@@ -351,6 +372,8 @@ function Invoke-Wv2Optimize {
                 Write-Wv2Log ("已删除计划任务 $($t.TaskPath)$($t.TaskName)") 'ok'
             } catch { Write-Wv2Log ("删除计划任务 $($t.TaskPath)$($t.TaskName) 失败：" + $_.Exception.Message) 'warn' }
         }
+        if ($WhatIf) { break }   # 演练模式不会真删，循环 3 轮只会重复记录
+    }
     }
     $changes.tasks = @($taskChanges)
 
@@ -472,7 +495,12 @@ function Restore-Wv2UndoFile {
     $u = Read-Wv2Json -Path $UndoPath
     Write-Wv2Log ("还原优化项：{0}" -f $UndoPath) 'step'
 
-    foreach ($d in @($u.dirs)) {
+    $uDirs = @(Get-Wv2Prop $u 'dirs' @())
+    $uPolicies = @(Get-Wv2Prop $u 'policies' @())
+    $uRegValues = @(Get-Wv2Prop $u 'regvalues' @())
+    $uServices = @(Get-Wv2Prop $u 'services' @())
+
+    foreach ($d in $uDirs) {
         if (-not $d.path) { continue }
         if (-not (Test-Path -LiteralPath $d.path)) { continue }
         if ($WhatIf) { Write-Wv2Log ("[计划] 恢复目录 ACL：$($d.path)") ; continue }
@@ -480,7 +508,7 @@ function Restore-Wv2UndoFile {
         Invoke-Wv2Icacls -Arguments @($d.path, '/inheritance:e') -IgnoreError | Out-Null
         Write-Wv2Log ("已恢复目录权限：$($d.path)") 'ok'
     }
-    foreach ($p in @($u.policies)) {
+    foreach ($p in $uPolicies) {
         if (-not $p.name) { continue }
         if ($WhatIf) { Write-Wv2Log ("[计划] 还原策略 {0} 视图 {1} {2}" -f $p.name, $p.view, $(if ($p.existed) { $p.value } else { '删除' })) ; continue }
         if ($p.existed) { Set-Wv2PolicyDword -View $p.view -Name $p.name -Value ([int]$p.value) | Out-Null }
@@ -496,9 +524,9 @@ function Restore-Wv2UndoFile {
             Write-Wv2Log ("已移除策略 {0} 视图 {1}" -f $p.name, $p.view) 'ok'
         }
     }
-    foreach ($rv in @($u.regvalues)) {
+    foreach ($rv in $uRegValues) {
         if (-not $rv.key -or -not $rv.name) { continue }
-        $rvView = if ($rv.view) { [string]$rv.view } else { '32' }
+        $rvView = if ($rv.PSObject.Properties['view'] -and $rv.view) { [string]$rv.view } else { '32' }
         if ($WhatIf) { Write-Wv2Log ("[计划] 还原注册表值 {0} 视图 {1}\{2} = {3}" -f $rv.name, $rvView, $rv.key, $(if ($rv.existed) { $rv.value } else { '删除' })) ; continue }
         try {
             $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
@@ -518,13 +546,12 @@ function Restore-Wv2UndoFile {
         } catch { Write-Wv2Log ("还原注册表值失败：$($_.Exception.Message)") 'warn' }
     }
 
-    foreach ($s in @($u.services)) {
+    foreach ($s in $uServices) {
         if (-not $s.name) { continue }
         $cur = Get-Service -Name $s.name -ErrorAction SilentlyContinue
         if ($WhatIf) { Write-Wv2Log ("[计划] 服务 {0} → {1}" -f $s.name, $s.startType) ; continue }
         if (-not $cur) {
-            if ($s.deleted -and $s.imagePath) {
-                if ($WhatIf) { Write-Wv2Log ("[计划] 重建服务 {0}（sc create，start={1}）" -f $s.name, $s.startType) ; continue }
+            if ((Get-Wv2Prop $s 'deleted' $false) -and (Get-Wv2Prop $s 'imagePath' '')) {
                 $startKind = switch ([string]$s.startType) { 'Automatic' { 'auto' } 'Manual' { 'demand' } default { 'demand' } }
                 $out = & sc.exe create $s.name 'binPath=' ([string]$s.imagePath) 'start=' $startKind 2>&1
                 if ($LASTEXITCODE -in 0, 1073) {

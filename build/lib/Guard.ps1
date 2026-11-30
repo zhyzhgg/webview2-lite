@@ -46,7 +46,8 @@ function Get-Wv2RunningProcesses {
             elseif ($p.CommandLine -match '^\s*(\S+\.exe)') { $exe = $matches[1] }
         }
         if (-not $exe) { continue }
-        if (-not $exe.StartsWith($InstallRoot, [StringComparison]::OrdinalIgnoreCase)) { continue }
+        # 补尾部反斜杠：否则 ...\158.0.4370.4 会把 ...\158.0.4370.45 误判成同一版本
+    if (-not $exe.StartsWith($InstallRoot.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
         $owner = Get-Wv2ProcessOwnerChain -ProcessId ([int]$p.ProcessId) -Cache $cache
         [void]$rows.Add([pscustomobject]@{
             pid       = [int]$p.ProcessId
@@ -117,12 +118,16 @@ function Stop-Wv2RunningProcesses {
 
     # 1) 优雅：请宿主应用关窗口（必须用宿主 pid；用 webview 的 pid 会被下面的 -continue 全跳过）
     $hostPids = @($sum.processes | ForEach-Object { $_.hostPid } | Where-Object { $_ } | Sort-Object -Unique)
+    $gracefulAsked = New-Object System.Collections.ArrayList   # 请求过优雅关闭的宿主，稍后按是否真的退出记账
     foreach ($p in (Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)) {
         if ($p.Name -eq 'msedgewebview2.exe') { continue }
         if ($hostPids -contains [int]$p.ProcessId) {
             try {
                 $proc = Get-Process -Id $p.ProcessId -ErrorAction Stop
-                if ($proc.CloseMainWindow()) { Write-Wv2Log ("已请求关闭宿主：$($p.Name) (PID $($p.ProcessId))") 'warn' }
+                if ($proc.CloseMainWindow()) {
+                    [void]$gracefulAsked.Add([pscustomobject]@{ pid = [int]$p.ProcessId; host = $p.Name })
+                    Write-Wv2Log ("已请求关闭宿主：$($p.Name) (PID $($p.ProcessId))") 'warn'
+                }
             } catch { }
         }
     }
@@ -130,6 +135,13 @@ function Stop-Wv2RunningProcesses {
     while ((Get-Date) -lt $deadline) {
         Start-Sleep -Milliseconds 400
         if ((Get-Wv2RunningSummary -InstallRoot $InstallRoot).total -eq 0) { break }
+    }
+
+    # 优雅关闭成功的（进程已退出）记进 closed，结果 JSON 才反映真实情况
+    foreach ($g in $gracefulAsked) {
+        if (-not (Get-Process -Id $g.pid -ErrorAction SilentlyContinue)) {
+            [void]$closed.Add([pscustomobject]@{ pid = $g.pid; host = $g.host; how = 'graceful' })
+        }
     }
 
     $sum2 = Get-Wv2RunningSummary -InstallRoot $InstallRoot

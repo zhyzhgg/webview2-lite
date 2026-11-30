@@ -17,6 +17,7 @@ $script:Wv2EdgeGuid      = '{56EB18F8-B008-4CBD-B6D2-8C97FE7E9062}'   # Edge Sta
 $script:Wv2PolicyKey     = 'SOFTWARE\Policies\Microsoft\EdgeUpdate'
 $script:Wv2ClientsKey    = 'SOFTWARE\Microsoft\EdgeUpdate\Clients'
 # 允许测试/面板把状态目录挪走（默认 %ProgramData%\webview2-lite）
+$script:Wv2Quiet        = $false
 $script:Wv2StateDir      = if ($env:WV2_STATE_DIR) { $env:WV2_STATE_DIR } else { Join-Path $env:ProgramData 'webview2-lite' }
 
 function Get-Wv2EdgeWebViewRoot {
@@ -64,6 +65,7 @@ function Write-Wv2Log {
     if ($script:Wv2LogFile) {
         Add-Content -LiteralPath $script:Wv2LogFile -Value $line -Encoding UTF8
     }
+    if ($script:Wv2Quiet) { return }   # -Quiet：只落日志文件，不刷控制台
     switch ($Level) {
         'ok'   { Write-Host $line -ForegroundColor Green }
         'warn' { Write-Host $line -ForegroundColor Yellow }
@@ -71,6 +73,20 @@ function Write-Wv2Log {
         'step' { Write-Host $line -ForegroundColor Cyan }
         default { Write-Host $line }
     }
+}
+
+function Get-Wv2Prop {
+    <#
+      .SYNOPSIS
+        安全取属性：对象没有该属性（老版 undo 文件就是这种情况）时返回默认值，
+        避免 Set-StrictMode -Version 2.0 下直接抛 PropertyNotFoundException。
+    #>
+    param($Object, [Parameter(Mandatory)][string]$Name, $Default = $null)
+    if ($null -eq $Object) { return $Default }
+    if (-not $Object.PSObject.Properties[$Name]) { return $Default }
+    $v = $Object.$Name
+    if ($null -eq $v) { return $Default }
+    return $v
 }
 
 # ---------- JSON ----------
@@ -108,6 +124,7 @@ function New-Wv2Result {
         harden          = $null
         changed         = $null
         undoPath        = $null
+        removedVersions = @()      # 被清掉的旧版本目录（各返回路径都应有，StrictMode 下缺属性会抛）
         errors          = @()
         logPath         = $null
         finishedAt      = $null

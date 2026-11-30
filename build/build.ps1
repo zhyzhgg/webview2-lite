@@ -72,7 +72,12 @@ function Invoke-BuildOnly {
     $src = Get-Wv2PayloadSourceInfo -SourcePath $Source -Version $Ver
     Write-Wv2Log ("源类型 {0}，条目 {1} 个，版本目录前缀 '{2}'" -f $src.Kind, $src.Count, $src.Prefix)
 
-    $res = Expand-Wv2Payload -Source $src -Profile $profile -OutDir $stageDir -SkipHash:(-not $WithHash)
+    try {
+        $res = Expand-Wv2Payload -Source $src -Profile $profile -OutDir $stageDir -SkipHash:(-not $WithHash)
+    } finally {
+        # 源 zip 是 OpenRead 打开的：不释放会一直锁着源文件（同一会话里再次构建会失败）
+        if ($src.Archive) { try { $src.Archive.Dispose() } catch { } }
+    }
     Write-Wv2Log ("已取 {0} 个文件 / {1}" -f $res.FileCount, (Format-Wv2Size $res.TotalBytes)) 'ok'
 
     $check = Test-Wv2Payload -Dir $stageDir -Profile $profile -WithHash:$WithHash
@@ -216,7 +221,8 @@ function Invoke-Verify {
         $cmp = Compare-Wv2PayloadWithInstall -Dir $stageDir -CompareDir $Compare
         $msg = '与安装目录比对：{0}/{1} 字节一致，差异 {2}，仅源 {3}，仅目标 {4}' -f `
             $cmp.Same, $cmp.Compared, $cmp.Differing.Count, $cmp.OnlyInSource.Count, $cmp.OnlyInTarget.Count
-        if ($cmp.Identical) { Write-Wv2Log $msg 'ok' } else { Write-Wv2Log $msg 'warn' }
+        if ($cmp.Identical) { Write-Wv2Log $msg 'ok' }
+    else { Write-Wv2Log $msg 'warn'; $check.Ok = $false }   # 有差异就是校验失败，退出码要反映出来
         $cmp.Differing | ForEach-Object { Write-Wv2Log "  差异：$_" 'warn' }
         $cmp.OnlyInSource | ForEach-Object { Write-Wv2Log "  仅源有：$_" 'warn' }
         $cmp.OnlyInTarget | ForEach-Object { Write-Wv2Log "  仅目标有：$_" 'warn' }

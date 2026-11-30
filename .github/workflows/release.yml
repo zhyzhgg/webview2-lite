@@ -90,7 +90,7 @@ jobs:
           }
 
           # 路线 B：GitHub Releases API（用 runner 自带的 token，避免匿名限流）
-          { 兜底只认 stable 通道：/releases/latest 取的是"最新发布"，可能是 dev/canary }
+          # 兜底只认 stable 通道：/releases/latest 取的是"最新发布"，可能是 dev/canary
           if (-not $ver) {
             try {
               $h = @{}
