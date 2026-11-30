@@ -114,14 +114,19 @@ jobs:
         run: |
           $ver = '${{ steps.inbox.outputs.version }}'
           $hit = ''
-          try {
-              $rels = gh api "repos/bibicadotnet/edge-portable-chrome-next-mini/releases?per_page=100" |
-                      ConvertFrom-Json
+          # 上游 Release 可能超过 100 个（按月发版），必须翻页找，否则会误报"没找到"
+          foreach ($page in 1..8) {
+              try {
+                  $rels = gh api "repos/bibicadotnet/edge-portable-chrome-next-mini/releases?per_page=100&page=$page" |
+                          ConvertFrom-Json
+              } catch { Write-Host "::warning::查询上游第 $page 页失败：$($_.Exception.Message)"; break }
+              if (-not $rels -or @($rels).Count -eq 0) { break }
               foreach ($r in $rels) {
                   foreach ($a in $r.assets) { if ($a.name -like "*$ver*") { $hit = $a.name; break } }
                   if ($hit) { break }
               }
-          } catch { Write-Host "::warning::查询上游失败：$($_.Exception.Message)" }
+              if ($hit) { break }
+          }
           if ($hit) { Write-Host "上游找到了：$hit" } else { Write-Host '上游最近 100 个 Release 里没找到该版本' }
           "asset=$hit" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
