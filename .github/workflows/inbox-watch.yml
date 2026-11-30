@@ -127,7 +127,7 @@ jobs:
               }
               if ($hit) { break }
           }
-          if ($hit) { Write-Host "上游找到了：$hit" } else { Write-Host '上游最近 100 个 Release 里没找到该版本' }
+          if ($hit) { Write-Host "上游找到了：$hit" } else { Write-Host '上游最近 800 个 Release 里没找到该版本' }
           "asset=$hit" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: 去重后开 Issue
@@ -155,7 +155,7 @@ jobs:
               --description "OS inbox WebView 版本变更巡检" 2>$null | Out-Null
 
           $asset = '${{ steps.upstream.outputs.asset }}'
-          if (-not $asset) { $asset = '_上游最近 100 个 Release 里没找到_' }
+          if (-not $asset) { $asset = '_上游最近 800 个 Release 里没找到_' }
 
           $lines = @(
               '## 巡检结果'
