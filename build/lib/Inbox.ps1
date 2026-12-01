@@ -144,7 +144,7 @@ function Get-Wv2InboxInfo {
     $profile = Get-Wv2Profile -ProfilePath $ProfilePath -Version $r.version
     $r.profileFileCount = $profile.fileCount
     $r.missingProfile = @(@($profile.files) | Where-Object {
-            -not (Test-Wv2InboxRelPath -Root $InboxRoot -RelPath $_.rel -Version $r.version)
+            -not (Test-Wv2InboxRelPath -Root $InboxRoot -RelPath $_.target -Version $r.version)
         } | ForEach-Object { $_.rel })
 
     if (-not $SkipProbe) {
@@ -210,6 +210,11 @@ function Install-Wv2InboxLinkedRuntime {
         installedPath = ''
     }
     if (-not (Test-Path -LiteralPath $InboxRoot)) { $result.status = 'missing-source'; return $result }
+    if (-not $ComponentDir -or -not (Test-Path -LiteralPath $ComponentDir)) {
+        # 没有组件目录就没法建『版本锁定』的链接（指向 System32 会随 LCU 混版）
+        $result.status = 'missing-source'
+        return $result
+    }
 
     $profile = Get-Wv2Profile -ProfilePath $ProfilePath -Version $Version
     $target  = Join-Path $InstallRoot $Version
@@ -217,8 +222,10 @@ function Install-Wv2InboxLinkedRuntime {
 
     # 先算清单（WhatIf 也要能出计划）
     $plan = foreach ($f in $profile.files) {
-        $src = Test-Wv2InboxRelPath -Root $InboxRoot -RelPath $f.rel -Version $Version
-        [pscustomobject]@{ rel = $f.rel; src = $src; dst = (Join-Path $target $f.rel) }
+        # 目标必须是**承载该版本的 WinSxS 组件目录**，不能指 System32 投影：
+        # 后者随 LCU 换新 inode，会让链接瞬间跟到新版本，而浏览器真实文件还停在旧版 → 混版崩溃
+        $src = Test-Wv2InboxRelPath -Root $ComponentDir -RelPath $f.target -Version $Version
+        [pscustomobject]@{ rel = $f.target; src = $src; dst = (Join-Path $target $f.target) }
     }
     $plan = @($plan)
     $result.missing = @($plan | Where-Object { -not $_.src } | ForEach-Object { $_.rel })
@@ -333,11 +340,11 @@ function Test-Wv2InboxLinkIntegrity {
     $profile = Get-Wv2Profile -ProfilePath $ProfilePath -Version $Version
     $broken = @()
     foreach ($f in $profile.files) {
-        $dst = Join-Path (Join-Path $InstallRoot $Version) $f.rel
+        $dst = Join-Path (Join-Path $InstallRoot $Version) $f.target
         $i = Get-Item -LiteralPath $dst -Force -ErrorAction SilentlyContinue
-        if (-not $i -or $i.LinkType -ne 'SymbolicLink') { $broken += $f.rel; continue }
+        if (-not $i -or $i.LinkType -ne 'SymbolicLink') { $broken += $f.target; continue }
         $t = @($i.Target) | Select-Object -First 1
-        if (-not $t -or -not (Test-Path -LiteralPath $t)) { $broken += $f.rel }
+        if (-not $t -or -not (Test-Path -LiteralPath $t)) { $broken += $f.target }
     }
     if ($broken.Count) { $res.reason = ('{0} 个链接已失效，需要重新对齐' -f $broken.Count); return $res }
 

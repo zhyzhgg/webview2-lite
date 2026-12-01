@@ -250,12 +250,23 @@ Test-Case 'B24 三合一：WhatIf 只出计划不落盘；未提权时返回 nee
         $comp = Join-Path $sxs 'amd64_microsoft-edge-webview_x_10.0.26100.8888_none_ff'
         New-Item -ItemType Directory -Force -Path $comp | Out-Null
         [IO.File]::WriteAllText((Join-Path $comp '9.9.8.8.manifest'), 'x')
+        # 真实 WinSxS 组件目录里同样有这 29 个文件（建链源就是它），假目录也要铺一份
+        foreach ($f in $prof.files) {
+            $relC = if ($f.rel -eq '<ver>.manifest') { '9.9.8.8.manifest' } else { $f.rel }
+            $cpC = Join-Path $comp $relC
+            $parC = Split-Path -Parent $cpC
+            if ($parC -and -not (Test-Path $parC)) { New-Item -ItemType Directory -Force -Path $parC | Out-Null }
+            [IO.File]::WriteAllText($cpC, 'x')
+        }
         $env:WV2_INBOX_ROOT = $inbox; $env:WV2_SXS_ROOT = $sxs
 
         # WhatIf：应给出 29 条计划、状态 planned、且不创建任何目录
         $plan = Install-Wv2InboxLinkedRuntime -Version '9.9.8.8' -InstallRoot $inst -SkipRegistry -WhatIf
         Assert-Equal 'planned' $plan.status 'WhatIf 应为 planned'
         Assert-Equal 29 @($plan.linked).Count '计划应覆盖 29 个文件'
+        # 2026-12-01 回归：链接目标必须是 WinSxS 组件目录（不能指 System32 投影，否则 LCU 后混版）
+        Assert-True (@($plan.linked | Where-Object { $_ -match '[<>]' }).Count -eq 0) '计划里的文件名不得含 <ver> 字面量'
+        Assert-True (@($plan.linked | Where-Object { $_ -like '*manifest' }).Count -eq 1) '应有一个展开后的 <ver>.manifest'
         Assert-True (-not (Test-Path -LiteralPath (Join-Path $inst '9.9.8.8'))) 'WhatIf 不得创建目标目录'
 
         # 真跑：非管理员应返回 needs-admin（提权环境下则走 ok）
@@ -271,7 +282,8 @@ Test-Case 'B24 三合一：WhatIf 只出计划不落盘；未提权时返回 nee
         }
 
         # 源缺失 → missing-source
-        Remove-Item -LiteralPath (Join-Path $inbox 'resources.pak') -Force
+        # 建链源是组件目录（不是 System32 投影），所以从这个假组件目录里删才算真缺件
+        Remove-Item -LiteralPath (Join-Path $comp 'resources.pak') -Force
         $miss = Install-Wv2InboxLinkedRuntime -Version '9.9.8.8' -InstallRoot $inst -SkipRegistry -WhatIf
         Assert-Equal 'missing-source' $miss.status '缺文件时应返回 missing-source'
         Assert-True (@($miss.missing) -contains 'resources.pak') 'missing 列表应含缺失项'
