@@ -561,7 +561,7 @@ try {
         }
 
         'Link' {
-            # -Link inbox：三合一模式（运行时的 29 个文件做成指向系统 inbox/WinSxS 的单文件符号链接）
+            # -Link inbox：三合一模式（运行时的 28 个文件做成指向系统 inbox/WinSxS 的单文件符号链接）
             $inboxMode = ($Link -eq 'inbox') -or ($EdgeRoot -eq 'inbox')
             if (-not $Version) {
                 if ($inboxMode) {

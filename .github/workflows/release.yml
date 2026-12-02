@@ -191,7 +191,10 @@ jobs:
           if (-not $exe) { throw '没有安装包产物' }
 
           $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
-          $tmpl = 'WebView2 精简运行时 __VER__（x64）：从一个 Edge 官方载荷里取出 29 个文件构建，与官方二进制逐字节一致。' + "`n`n" +
+          $cnt = 28
+          try { $cnt = [int](Get-Content 'build/profiles/lite.json' -Raw -Encoding UTF8 | ConvertFrom-Json).fileCount } catch { }
+          if ($cnt -le 0) { $cnt = 28 }
+          $tmpl = ('WebView2 精简运行时 __VER__（x64）：从一个 Edge 官方载荷里取出 ' + $cnt + ' 个文件构建，与官方二进制逐字节一致。') + "`n`n" +
                   '安装：下载 WebView2Lite-Setup-__VER__-x64.exe 双击，向导里选择优化项。' + "`n" +
                   '静默：/VERYSILENT /RESULT=<path>（参数见仓库 docs/集成契约.md）。' + "`n`n" +
                   '非微软发行版，仅供自用。'

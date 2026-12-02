@@ -16,7 +16,10 @@
   #error 需要 /DRepoRoot=<仓库根>
 #endif
 #ifndef PayloadMB
-  #define PayloadMB "520.6"
+  #define PayloadMB "509.8"
+#endif
+#ifndef PayloadCount
+  #define PayloadCount "28"
 #endif
 #ifndef OutDir
   #define OutDir "..\..\artifacts\installer"
@@ -371,7 +374,7 @@ begin
   begin
     Parent := OptPage.Surface;
     Left := 0; Top := Y; Width := OptPage.SurfaceWidth; AutoSize := False; Height := ScaleY(32);
-    Caption := '将安装 WebView2 ' + MyVer + '（29 个文件 / {#PayloadMB} MiB）；当前已装：' +
+    Caption := '将安装 WebView2 ' + MyVer + '（{#PayloadCount} 个文件 / {#PayloadMB} MiB）；当前已装：' +
                Pick(DetInstalled = '', '无', DetInstalled) +
                Pick(DetEdge = 1, '；检测到原版 Edge，默认改为"只禁用"并保留 EdgeCore', '') +
                Pick(RepairMode, '；上次安装未完整收尾，本次将补做封堵与旧版本清理', '');
@@ -545,7 +548,7 @@ end;
 { 探测完成后填页面文案与勾选状态：窗口先用中性文案显示，避免启动时干等探测 }
 procedure RefreshOptPage;
 begin
-  LblSummary.Caption := '将安装 WebView2 ' + MyVer + '（29 个文件 / {#PayloadMB} MiB）；当前已装：' +
+  LblSummary.Caption := '将安装 WebView2 ' + MyVer + '（{#PayloadCount} 个文件 / {#PayloadMB} MiB）；当前已装：' +
     Pick(DetInstalled = '', '无', DetInstalled) +
     Pick(DetEdge = 1, '；检测到原版 Edge，默认改为"只禁用"并保留 EdgeCore', '') +
     Pick(RepairMode, '；上次安装未完整收尾，本次将补做封堵与旧版本清理', '');

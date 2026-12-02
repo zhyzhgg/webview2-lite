@@ -56,12 +56,12 @@ function Skip-Case { param([string]$Name, [string]$Why)
 
 Write-Host "`n=== A 静态 / 单元 ===" -ForegroundColor Cyan
 
-Test-Case 'A1 保留清单：29 条、路径唯一、含版本化 manifest、实拷项正确' {
+Test-Case 'A1 保留清单：28 条、路径唯一、含版本化 manifest、实拷项正确' {
     $p = Get-Wv2Profile -Version '1.2.3.4'
-    Assert-Equal 29 $p.fileCount 'fileCount'
-    Assert-Equal 29 @($p.files).Count 'files.Count'
+    Assert-Equal 28 $p.fileCount 'fileCount'
+    Assert-Equal 28 @($p.files).Count 'files.Count'
     $rels = @($p.files | ForEach-Object { $_.rel })
-    Assert-Equal 29 @($rels | Select-Object -Unique).Count '路径唯一'
+    Assert-Equal 28 @($rels | Select-Object -Unique).Count '路径唯一'
     Assert-True ($rels -contains '<ver>.manifest') '含 <ver>.manifest'
     $manifestEntries = @($p.files | Where-Object { $_.rel -eq '<ver>.manifest' })
     Assert-Equal '1.2.3.4.manifest' $manifestEntries[0].target 'manifest target 展开'
@@ -190,7 +190,7 @@ Test-Case 'B22 硬链安全护栏：别名落在受保护目录时拒绝夺所�
     }
 }
 
-Test-Case 'B23 inbox 报告：版本/组件目录/完整性/29 文件齐全（假 inbox，不碰真机）' {
+Test-Case 'B23 inbox 报告：版本/组件目录/完整性/28 文件齐全（假 inbox，不碰真机）' {
     $t = Join-Path $env:TEMP ('wv2inbox-' + [guid]::NewGuid().ToString('n').Substring(0, 6))
     $oldInbox = $env:WV2_INBOX_ROOT; $oldSxs = $env:WV2_SXS_ROOT
     try {
@@ -198,7 +198,7 @@ Test-Case 'B23 inbox 报告：版本/组件目录/完整性/29 文件齐全（�
         $sxs   = Join-Path $t 'WinSxS'
         New-Item -ItemType Directory -Force -Path $inbox, $sxs | Out-Null
 
-        # 假 profile 的 29 个文件全部铺出来（含 <ver>.manifest 与大小写不同的相对路径）
+        # 假 profile 的 28 个文件全部铺出来（含 <ver>.manifest 与大小写不同的相对路径）
         $prof = Get-Wv2Profile -Version '9.9.9.9'
         foreach ($f in $prof.files) {
             $rel = if ($f.rel -eq '<ver>.manifest') { '9.9.9.9.manifest' } else { $f.rel }
@@ -219,7 +219,7 @@ Test-Case 'B23 inbox 报告：版本/组件目录/完整性/29 文件齐全（�
         Assert-Equal '9.9.9.9' $info.version 'version 应取自 <ver>.manifest 文件名'
         Assert-True ($info.componentDir -eq $comp) '应解析到承载该版本的 WinSxS 组件目录'
         Assert-True $info.complete '核心文件齐备时应视为完整'
-        Assert-Equal 0 @($info.missingProfile).Count '29 个运行时文件应全部能在 inbox 里找到'
+    Assert-Equal 0 @($info.missingProfile).Count '28 个运行时文件应全部能在 inbox 里找到'
         Assert-True $info.ok 'SkipProbe 时应判为可用'
 
         # 缺一个核心文件 → 完整性 false 且给出原因
@@ -250,7 +250,7 @@ Test-Case 'B24 三合一：WhatIf 只出计划不落盘；未提权时返回 nee
         $comp = Join-Path $sxs 'amd64_microsoft-edge-webview_x_10.0.26100.8888_none_ff'
         New-Item -ItemType Directory -Force -Path $comp | Out-Null
         [IO.File]::WriteAllText((Join-Path $comp '9.9.8.8.manifest'), 'x')
-        # 真实 WinSxS 组件目录里同样有这 29 个文件（建链源就是它），假目录也要铺一份
+        # 真实 WinSxS 组件目录里同样有这 28 个文件（建链源就是它），假目录也要铺一份
         foreach ($f in $prof.files) {
             $relC = if ($f.rel -eq '<ver>.manifest') { '9.9.8.8.manifest' } else { $f.rel }
             $cpC = Join-Path $comp $relC
@@ -260,10 +260,10 @@ Test-Case 'B24 三合一：WhatIf 只出计划不落盘；未提权时返回 nee
         }
         $env:WV2_INBOX_ROOT = $inbox; $env:WV2_SXS_ROOT = $sxs
 
-        # WhatIf：应给出 29 条计划、状态 planned、且不创建任何目录
+        # WhatIf：应给出 28 条计划、状态 planned、且不创建任何目录
         $plan = Install-Wv2InboxLinkedRuntime -Version '9.9.8.8' -InstallRoot $inst -SkipRegistry -WhatIf
         Assert-Equal 'planned' $plan.status 'WhatIf 应为 planned'
-        Assert-Equal 29 @($plan.linked).Count '计划应覆盖 29 个文件'
+        Assert-Equal 28 @($plan.linked).Count '计划应覆盖 28 个文件'
         # 2026-12-01 回归：链接目标必须是 WinSxS 组件目录（不能指 System32 投影，否则 LCU 后混版）
         Assert-True (@($plan.linked | Where-Object { $_ -match '[<>]' }).Count -eq 0) '计划里的文件名不得含 <ver> 字面量'
         Assert-True (@($plan.linked | Where-Object { $_ -like '*manifest' }).Count -eq 1) '应有一个展开后的 <ver>.manifest'
@@ -273,7 +273,7 @@ Test-Case 'B24 三合一：WhatIf 只出计划不落盘；未提权时返回 nee
         $real = Install-Wv2InboxLinkedRuntime -Version '9.9.8.8' -InstallRoot $inst -SkipRegistry
         if (Test-Wv2Elevated) {
             Assert-Equal 'ok' $real.status '提权时应成功建立符号链接'
-            Assert-Equal 29 @($real.linked).Count '应链接 29 个文件'
+        Assert-Equal 28 @($real.linked).Count '应链接 28 个文件'
             $mk = Read-Wv2InboxMarker -InstallRoot $inst -Version '9.9.8.8'
             Assert-True ($mk -and $mk.mode -eq 'inbox-symlink') '应写下三合一标记文件'
         } else {
@@ -457,7 +457,7 @@ Test-Case 'A13 已装布局下也能找到保留清单（litesetup\lib + liteset
         $out = & $ps51 -NoProfile -ExecutionPolicy Bypass -Command $script 2>&1
         $line = @($out | Where-Object { $_ -like 'COUNT=*' })
         Assert-True ($line.Count -eq 1) ('应能读到清单；实际输出：' + (($out | Select-Object -Last 4) -join ' / '))
-        Assert-Equal 'COUNT=29' $line[0] '清单应有 29 条'
+    Assert-Equal 'COUNT=28' $line[0] '清单应有 28 条'
     } finally {
         Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -608,7 +608,7 @@ Test-Case 'B21 last-options 中文路径往返不损坏（ASCIIEncoding 会写�
     }
 }
 
-Test-Case 'B1 用假 Edge 载荷构造 zip → 取 29 文件 → 报告与校验和齐备' {
+Test-Case 'B1 用假 Edge 载荷构造 zip → 取 28 文件 → 报告与校验和齐备' {
     New-Item -ItemType Directory -Force -Path $fixtureRoot | Out-Null
     $profile = Get-Wv2Profile -Version $fixtureVer
     $stageSrc = Join-Path $fixtureRoot ('Edge_Portable\Edge\' + $fixtureVer)
@@ -633,17 +633,17 @@ Test-Case 'B1 用假 Edge 载荷构造 zip → 取 29 文件 → 报告与校验
     $stage = Join-Path $outDir ($fixtureVer + '\WebView2Lite-' + $fixtureVer + '-x64')
     Assert-True (Test-Path -LiteralPath $stage) '载荷目录应生成'
     $files = @(Get-ChildItem -LiteralPath $stage -Recurse -File)
-    Assert-Equal 29 $files.Count '载荷文件数'
+        Assert-Equal 28 $files.Count '载荷文件数'
     Assert-True (Test-Path -LiteralPath (Join-Path $outDir ($fixtureVer + '\build-report.json'))) '应有 build-report.json'
     Assert-True (Test-Path -LiteralPath (Join-Path $outDir ($fixtureVer + '\SHA256SUMS.txt'))) '应有 SHA256SUMS.txt'
     $report = Read-Wv2Json -Path (Join-Path $outDir ($fixtureVer + '\build-report.json'))
     Assert-Equal $fixtureVer $report.version '报告版本'
-    Assert-Equal 29 $report.fileCount '报告文件数'
+        Assert-Equal 28 $report.fileCount '报告文件数'
 
     # 与"安装目录"比对：同一份 → 应判 Identical
     $cmp = Compare-Wv2PayloadWithInstall -Dir $stage -CompareDir $stage
     Assert-True $cmp.Identical '自比对应为 Identical'
-    Assert-Equal 29 $cmp.Same '自比对应 29 个一致'
+        Assert-Equal 28 $cmp.Same '自比对应 28 个一致'
 }
 
 Test-Case 'B2 缺件时必须硬失败（不产出半成品）' {
@@ -748,7 +748,7 @@ Test-Case 'B6 没有 WebView2 进程时，运行汇总不能因 $null.Count 抛�
     }
 }
 
-Test-Case 'B5 联动模式：27 个硬链接 + 2 个实拷，Edge 目录被移走仍可用' {
+Test-Case 'B5 联动模式：26 个硬链接 + 2 个实拷，Edge 目录被移走仍可用' {
     $linkRoot = Join-Path $env:TEMP ('wv2link-test-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
     try {
         $out = & (Join-Path $repoRoot 'tests\make-fixture.ps1') -Version $fixtureVer -OutDir (Join-Path $linkRoot 'fx')
@@ -764,7 +764,7 @@ Test-Case 'B5 联动模式：27 个硬链接 + 2 个实拷，Edge 目录被移�
             if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
             Copy-Item -LiteralPath (Join-Path $payload $f.target) -Destination $dst -Force
         }
-        Assert-Equal 27 @(Get-ChildItem $edgeVer -Recurse -File).Count 'Edge 树只放 27 个可链接文件'
+        Assert-Equal 26 @(Get-ChildItem $edgeVer -Recurse -File).Count 'Edge 树只放 26 个可链接文件'
 
         $instRoot = Join-Path $linkRoot 'WebView\Application'
         New-Item -ItemType Directory -Force -Path $instRoot | Out-Null
@@ -775,12 +775,12 @@ Test-Case 'B5 联动模式：27 个硬链接 + 2 个实拷，Edge 目录被移�
 
         $res = Read-Wv2Json -Path $resJson
         Assert-Equal 'ok' $res.status '联动状态'
-        Assert-Equal 27 @($res.linked).Count '硬链接数'
+        Assert-Equal 26 @($res.linked).Count '硬链接数'
         Assert-Equal 2 @($res.copied).Count '实拷数'
         Assert-True $res.sameVolume '应判定同卷'
 
         $target = Join-Path $instRoot $fixtureVer
-        Assert-Equal 29 @(Get-ChildItem $target -Recurse -File).Count '联动目录文件数'
+        Assert-Equal 28 @(Get-ChildItem $target -Recurse -File).Count '联动目录文件数'
         $links = @(& fsutil.exe hardlink list (Join-Path $target 'msedge.dll') 2>&1 | Where-Object { $_ })
         Assert-Equal 2 $links.Count 'msedge.dll 应有两条路径'
         $copyLinks = @(& fsutil.exe hardlink list (Join-Path $target 'msedgewebview2.exe') 2>&1 | Where-Object { $_ })
@@ -788,7 +788,7 @@ Test-Case 'B5 联动模式：27 个硬链接 + 2 个实拷，Edge 目录被移�
 
         # 断链演练：把 Edge 树移走，WebView2 目录应保持完整（硬链接持有数据）
         Rename-Item -LiteralPath (Join-Path $linkRoot 'Edge') -NewName 'Edge_moved'
-        Assert-Equal 29 @(Get-ChildItem $target -Recurse -File).Count '移走 Edge 后文件仍在'
+        Assert-Equal 28 @(Get-ChildItem $target -Recurse -File).Count '移走 Edge 后文件仍在'
         Assert-Equal 2 @(& fsutil.exe hardlink list (Join-Path $target 'msedge.dll') 2>&1 | Where-Object { $_ }).Count '移走 Edge 后硬链接仍有效'
         Rename-Item -LiteralPath (Join-Path $linkRoot 'Edge_moved') -NewName 'Edge'
     } finally {
@@ -812,7 +812,7 @@ Test-Case 'B11 安装器路径：fallback 就是已装目录时，也能改成�
             Copy-Item -LiteralPath (Join-Path $payload $f.target) -Destination $ed -Force
         }
 
-        # 已装目录 = 完整 29 个文件（模拟安装器刚铺完）
+        # 已装目录 = 完整 28 个文件（模拟安装器刚铺完）
         $instRoot = Join-Path $root 'WebView\Application'
         $target = Join-Path $instRoot $fixtureVer
         New-Item -ItemType Directory -Force -Path $target | Out-Null
@@ -830,9 +830,9 @@ Test-Case 'B11 安装器路径：fallback 就是已装目录时，也能改成�
 
         $res = Read-Wv2Json -Path $resJson
         Assert-Equal 'ok' $res.status 'status'
-        Assert-Equal 27 @($res.linked).Count '链接数'
+        Assert-Equal 26 @($res.linked).Count '链接数'
         Assert-Equal 2 @($res.copied).Count '实拷数（从原目录暂存后拷回）'
-        Assert-Equal 29 @(Get-ChildItem $target -Recurse -File).Count '文件数'
+        Assert-Equal 28 @(Get-ChildItem $target -Recurse -File).Count '文件数'
         Assert-Equal 2 @(& fsutil.exe hardlink list (Join-Path $target 'msedge.dll') 2>&1 | Where-Object { $_ }).Count 'msedge.dll 应双路径'
     } finally {
         Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
@@ -865,10 +865,10 @@ Test-Case 'B10 只给 -PayloadZip 也能联动（无需先下 187 MB 安装包�
 
         $res = Read-Wv2Json -Path $resJson
         Assert-Equal 'ok' $res.status 'status'
-        Assert-Equal 27 @($res.linked).Count '链接数'
+        Assert-Equal 26 @($res.linked).Count '链接数'
         Assert-Equal 2 @($res.copied).Count '实拷数（来自 zip）'
         $target = Join-Path $instRoot $fixtureVer
-        Assert-Equal 29 @(Get-ChildItem $target -Recurse -File).Count '文件数'
+        Assert-Equal 28 @(Get-ChildItem $target -Recurse -File).Count '文件数'
         Assert-True (Test-Path -LiteralPath (Join-Path $target 'msedgewebview2.exe')) '实拷文件应就位'
     } finally {
         Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
@@ -912,7 +912,7 @@ Test-Case 'B12 重建联动不再"先删目录"：打开着的文件不被打断
         $res = Read-Wv2Json -Path $resJson
         Assert-Equal 'ok' $res.status '对外 status 应为 ok'
         Assert-Equal 'link-skipped-inuse' $res.mode '内部应标记为"占用跳过"'
-        Assert-Equal 29 @(Get-ChildItem $target -Recurse -File).Count '文件数应保持 29'
+        Assert-Equal 28 @(Get-ChildItem $target -Recurse -File).Count '文件数应保持 28'
         Assert-Equal 0 @($res.linked).Count '占用跳过时不应声称"链接了 N 个"'
 
         [void]$fs.Seek(0, 'Begin')
@@ -958,7 +958,7 @@ Test-Case 'B9 联动幂等：第二次跑应报 up-to-date 且不破坏链接' {
         Assert-Equal 'up-to-date' $second.status '第二次 status 应为 up-to-date'
 
         $target = Join-Path $instRoot $fixtureVer
-        Assert-Equal 29 @(Get-ChildItem $target -Recurse -File).Count '文件数不应变化'
+        Assert-Equal 28 @(Get-ChildItem $target -Recurse -File).Count '文件数不应变化'
         Assert-Equal 2 @(& fsutil.exe hardlink list (Join-Path $target 'msedge.dll') 2>&1 | Where-Object { $_ }).Count '链接仍应在'
     } finally {
         Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
@@ -972,7 +972,7 @@ Test-Case 'B8 目标目录已是完整副本时，Link 必须识别成"非联动
         $payload = @($out | Where-Object { Test-Path -LiteralPath $_ })[-1]
         $profile = Get-Wv2Profile -Version $fixtureVer
 
-        # 先造 Edge 树（链接源：27 个可链接文件）
+    # 先造 Edge 树（链接源：26 个可链接文件）
         $edgeVer = Join-Path $root ('Edge\' + $fixtureVer)
         foreach ($f in ($profile.files | Where-Object { $_.linkMode -eq 'link' })) {
             $ed = Join-Path $edgeVer $f.target
@@ -1001,7 +1001,7 @@ Test-Case 'B8 目标目录已是完整副本时，Link 必须识别成"非联动
 
         $res = Read-Wv2Json -Path $resJson
         Assert-Equal 'ok' $res.status '不应判为 up-to-date'
-        Assert-Equal 27 @($res.linked).Count '应重建出 27 个硬链接'
+        Assert-Equal 26 @($res.linked).Count '应重建出 26 个硬链接'
         $after = @(& fsutil.exe hardlink list (Join-Path $target 'msedge.dll') 2>&1 | Where-Object { $_ })
         Assert-Equal 2 $after.Count '重建后 msedge.dll 应有两条路径'
     } finally {
@@ -1025,13 +1025,13 @@ if ($installedDirs.Count -eq 0) {
     if (-not (Test-Path -LiteralPath $stage)) {
         Skip-Case 'C1 与已安装版本逐字节比对' "缺产物 $stage（先跑 build.ps1 -Action BuildOnly）"
     } else {
-        Test-Case ('C1 与已安装版本 {0} 逐字节比对（29/29）' -f $ver) {
+Test-Case ('C1 与已安装版本 {0} 逐字节比对（28/28）' -f $ver) {
             $profile = Get-Wv2Profile -Version $ver
             $check = Test-Wv2Payload -Dir $stage -Profile $profile -WithHash
             Assert-True $check.Ok ('载荷自检：' + ($check.Problems -join ';'))
             $cmp = Compare-Wv2PayloadWithInstall -Dir $stage -CompareDir $installedDirs[0].FullName
             Assert-True $cmp.Identical ('差异：' + (($cmp.Differing + $cmp.OnlyInSource + $cmp.OnlyInTarget) -join ';'))
-            Assert-Equal 29 $cmp.Same '一致文件数'
+        Assert-Equal 28 $cmp.Same '一致文件数'
         }
     }
 }

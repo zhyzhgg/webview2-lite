@@ -3,7 +3,7 @@
 .SYNOPSIS
     生成"假 Edge 载荷"目录，用于在没有 520 MB 真载荷时验证打包链路（CI 里编译安装包用）。
 .DESCRIPTION
-    只按 profiles/lite.json 的文件名造 29 个极小文件，内容随机、大小 1~2 KB。
+    只按 profiles/lite.json 的文件名造 28 个极小文件，内容随机、大小 1~2 KB。
     产物：<OutDir>\payload\WebView2Lite-<Version>-x64\...
     用 -AsZip 时额外产出 <OutDir>\fixture.zip（结构同上游：Edge\<Version>\...）。
 #>

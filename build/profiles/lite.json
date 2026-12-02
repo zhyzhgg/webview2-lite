@@ -1,56 +1,56 @@
 {
   "schemaVersion": 1,
   "profile": "lite",
-  "note": "WebView2 精简运行时保留清单（= 实测第三方精简版的 29 文件载荷，参考版本 158.0.4370.33）。<ver>.manifest 按目标版本命名；linkMode=copy 的两个文件会被 Edge 侧瘦身删掉，联动模式必须实拷；size/sha256 是参考版本的基准值，其它版本只校验存在性与清单集合，不硬比大小。",
-  "fileCount": 29,
-  "totalBytes": 545849792,
+  "note": "WebView2 精简运行时保留清单（= 实测第三方精简版的 28 文件载荷，参考版本 158.0.4370.45）。<ver>.manifest 按目标版本命名；linkMode=copy 的两个文件会被 Edge 侧瘦身删掉，联动模式必须实拷；size/sha256 是参考版本的基准值，其它版本只校验存在性与清单集合，不硬比大小。",
+  "fileCount": 28,
+  "totalBytes": 534589695,
   "files": [
     {
       "rel": "<ver>.manifest",
       "size": 226,
-      "sha256": "c534305944a4b0850b08f981b414150d102829a26ed2aeb4b5b50c8926b22717",
+      "sha256": "8819e94cd39860e9a1e1b8fe255af52b4177814b09e2f97ba21b9500b36e89c9",
       "why": "SxS 程序集清单，声明 msedge_elf.dll 的并行加载（随版本命名）",
       "linkMode": "link"
     },
     {
       "rel": "d3dcompiler_47.dll",
-      "size": 4763952,
-      "sha256": "80ec57f4b9280dee39c50a431ba0f863f398a4a685827d64a8e12b65e87cb704",
+      "size": 4763984,
+      "sha256": "1fc2c6652bad2338274e515151639e1e4614cb43c3b5ca408909e812852d2130",
       "why": "D3D 着色器编译",
       "linkMode": "link"
     },
     {
       "rel": "dual_engine_adapter_x64.dll",
       "size": 5864136,
-      "sha256": "9f3f2b9fd5d18b430fe7194325b90c804d614034970aff8b608434194c41235a",
+      "sha256": "2c09254c5efa7e2a8e8e0667b55745267acf62b845eaaf10d05044cb16244993",
       "why": "双引擎适配层",
       "linkMode": "link"
     },
     {
       "rel": "dxcompiler.dll",
-      "size": 20599624,
-      "sha256": "ecc310d132e9abcb7ef03d414e0f8dfadfa75f81aa1908b6438cf8c455db3cad",
+      "size": 20599664,
+      "sha256": "b00cec0f5e6f98959ed785a6b576b25c48ed4d552ca9aa2b4cb9218d4fd3ab09",
       "why": "DirectX Shader Compiler（WebGPU/高级渲染）",
       "linkMode": "link"
     },
     {
       "rel": "EBWebView\\x64\\EmbeddedBrowserWebView.dll",
       "size": 9628488,
-      "sha256": "c641bc0ebbd9706aa36052c8662088ae721d024e5a9d30029ee05e2420e04014",
+      "sha256": "c2f47e25ff8dccf853ba668a1e1d275a70b5ca909d02e433bb6829219cae1879",
       "why": "嵌入式浏览器桥（x64）",
       "linkMode": "link"
     },
     {
       "rel": "EBWebView\\x86\\EmbeddedBrowserWebView.dll",
       "size": 6010696,
-      "sha256": "fc4dcc4212f1d5448fcd5adc98b689a1683985a270339a22e450b61d467a57f9",
+      "sha256": "92bc1f877a9780e6fb77274dd6cc7f20554258ff6b267f2da4048a8aa2e599b4",
       "why": "嵌入式浏览器桥（x86）",
       "linkMode": "link"
     },
     {
       "rel": "ffmpeg.dll",
-      "size": 3131208,
-      "sha256": "f2dcc330bbea3aecc92230d3d86c5994c654fc359dd0976ae666483c3abec61b",
+      "size": 3131200,
+      "sha256": "89c0fe8f93d64ed4a5e9e0ecb89e744482cbfe73c132790db1b994963dc08fc2",
       "why": "音视频解码",
       "linkMode": "link"
     },
@@ -63,127 +63,120 @@
     },
     {
       "rel": "learning_tools.dll",
-      "size": 1318728,
-      "sha256": "13a731f769c84e452e8c1ee09fba0bb0c7b98f4c5f64b9c4e8e3473ebb8ac92b",
+      "size": 1318768,
+      "sha256": "acfb92671f9787cd34d2effd64531554dad2052bf9f7d0cad8c91ba86686ca58",
       "why": "学习工具/工具栏组件",
       "linkMode": "link"
     },
     {
       "rel": "Locales\\en-US.pak",
       "size": 1013428,
-      "sha256": "9de2b8e22daf2c1a270bca0209278370d316b15668fa50da1bc7a66af1a4bb71",
+      "sha256": "834dc67c95178ad776819f2d101d741c1f14143593fa02d5467ab6c99ddc2409",
       "why": "英文界面",
       "linkMode": "link"
     },
     {
       "rel": "Locales\\zh-CN.pak",
-      "size": 971906,
-      "sha256": "2674ee56112c634f096a1ce52253cdbe4669494761555cd929507cbf397c6038",
+      "size": 971903,
+      "sha256": "ea53ee2128d9d422c9b3627025ede53fbcb9fafc01c044d6f9f43937b5401969",
       "why": "简体中文界面",
       "linkMode": "link"
     },
     {
       "rel": "Locales\\zh-TW.pak",
-      "size": 1005519,
-      "sha256": "26474af751bc8e7d1a1d9a6e7ebdb657d36327df0d36546dc7a6fd25a9a3ffd5",
+      "size": 1005524,
+      "sha256": "14ba4d05b0849bda7a0b8040888300a3eb27a702931435f2d7f5a42171be29b3",
       "why": "繁体中文界面",
       "linkMode": "copy"
     },
     {
       "rel": "msedge.dll",
-      "size": 385672520,
-      "sha256": "127a781969831749539319b71db1739c9946478a6d43fdfef6db3fa0f5dc8308",
+      "size": 385818440,
+      "sha256": "3044a78c1082a84842adc9ce5e6976653b78de79feae08293cf9a2b800b36934",
       "why": "Chromium/Edge 核心库，WebView2 实际引擎（385.7 MB，体积不可再省）",
       "linkMode": "link"
     },
     {
       "rel": "msedge_100_percent.pak",
-      "size": 1174289,
-      "sha256": "f9b02a6a21412c4f8352f2c9650345aeb382d7b0d482e26f815f624a7d46000c",
+      "size": 1174286,
+      "sha256": "577c02ab406809a2ebd1745392aea195562109103e8733cd05ce2db86b5684ba",
       "why": "100% 缩放资源",
       "linkMode": "link"
     },
     {
       "rel": "msedge_200_percent.pak",
-      "size": 1863222,
-      "sha256": "03fa144454b42d5c7174e090443231e6bf8b5d22662862a3fae72c3b42e16554",
+      "size": 1863219,
+      "sha256": "3c5402b6980cc6a53f3697e7968a45093bffea587249fa58b5a86b95f788fd7f",
       "why": "200% 缩放资源",
       "linkMode": "link"
     },
     {
       "rel": "msedge_elf.dll",
       "size": 4210504,
-      "sha256": "0a7051344e83490e438126419e36031f209917738b6b4e1eefbf263b1b45f1fd",
+      "sha256": "4b396e4290d103b170a83b0fb8508b35543330e3bb2583400d5365849379aa9f",
       "why": "ELF 层，导出 CRT/COM 入口",
       "linkMode": "link"
     },
     {
       "rel": "msedgewebview2.exe",
-      "size": 4775752,
-      "sha256": "b9845539affbb9c8346bf56fcc28f57fcc5a9e8f7ddc67b20fad6ebcc663418e",
+      "size": 4775792,
+      "sha256": "4699bf05eb100018afb577dc4ee8eefa4768b27bb44da5fe4c82ca48542bab59",
       "why": "WebView2 浏览器进程宿主；Edge 包瘦身会删它，必须实拷",
       "linkMode": "copy"
     },
     {
       "rel": "mspdf.dll",
-      "size": 19154248,
-      "sha256": "e7628e7fbbda759f5cffb3c530bdd04cbe25d3ceddac4290cab7342a26a40d86",
+      "size": 19154240,
+      "sha256": "8ed3c03a595f5d1923c4c0fa4c53e0f9e20a44e8eff8b3ef53be767eaf2a789f",
       "why": "内置 PDF 查看/打印",
       "linkMode": "link"
     },
     {
       "rel": "oneauth.dll",
       "size": 6686024,
-      "sha256": "9d322612a8ed835a899e6853a17a2ac8f147aab4433d35952c9b02b9c607c9a9",
+      "sha256": "058b43c6072e28301d0955583a3fa63ff06070b2b6bb14f13f0202ce5585875d",
       "why": "账号与 SSO",
-      "linkMode": "link"
-    },
-    {
-      "rel": "onnxruntime.dll",
-      "size": 11673416,
-      "sha256": "93f0056f4e26c419c19da311e46d62bdec8caf6eb806c131fa0a9528a2f4edbb",
-      "why": "端侧推理（翻译/智能特性）",
       "linkMode": "link"
     },
     {
       "rel": "prefs_enclave_x64.dll",
       "size": 116456,
-      "sha256": "7b235d8b9be7cee9a22770ccffed48d5f8e56ffefbfac2f335a6b7f9b8090bcb",
+      "sha256": "257d7caf2ad0ed71ce036c72724853d30e8c510971d2b0c2357d92eca7076aed",
       "why": "偏好设置加密封装",
       "linkMode": "link"
     },
     {
       "rel": "resources.pak",
-      "size": 37349008,
-      "sha256": "58021307e81c77d99168c40d6ed5c29635113c00d5655ff8490e24d33e2d7ed3",
+      "size": 37616195,
+      "sha256": "c56f4a239bf77a98c43832157a363c3c66aed63ad94e27916bb7024db63f7106",
       "why": "主资源包（字符串、UI 资源）",
       "linkMode": "link"
     },
     {
       "rel": "v8_context_snapshot.bin",
       "size": 726072,
-      "sha256": "e6eb9d708a0200733bfb1894e4858808af6158862dce5651011f891f8bad32bd",
+      "sha256": "f7662a8ef5e836d1b9359546291bb7bcccbdad3aafea0ddc20328546c283559c",
       "why": "V8 启动快照",
       "linkMode": "link"
     },
     {
       "rel": "vcruntime140.dll",
-      "size": 188680,
-      "sha256": "ea101f686293f616af3950c8d01e6690d52af971b610b98bf530ba83cc6a4dd4",
+      "size": 188720,
+      "sha256": "d2770fc6277e50532427ab6ecc3bc2a2a9a90176b45ae1be2af9e8bebe6c0c83",
       "why": "VC++ 运行时",
       "linkMode": "link"
     },
     {
       "rel": "vcruntime140_1.dll",
       "size": 60168,
-      "sha256": "82c1569dbc2ae3ee7ef883dc3c8227b5f2bff53422e1871623081c347941f13c",
+      "sha256": "86906607b38b6f3bc78d320beb3434343b3dace802e74c215eb2c44e2d493c2e",
       "why": "VC++ 运行时（C++ 异常）",
       "linkMode": "link"
     },
     {
       "rel": "vk_swiftshader.dll",
       "size": 4608840,
-      "sha256": "338e0608dd71e9b9d273e7fd24e13cb5a9e6784fe7a111d38111a43698653880",
+      "sha256": "17d564dbbdb0fb0aa08ff2c17383aba3085ef8add5dd97ac1043316b0aaa9a25",
       "why": "软件 Vulkan 渲染回退",
       "linkMode": "link"
     },
@@ -196,18 +189,18 @@
     },
     {
       "rel": "vulkan-1.dll",
-      "size": 979784,
-      "sha256": "28757107d7c12657e6d0188fad66ec544cdab7d337ec02134f47cbe3908f66c3",
+      "size": 979824,
+      "sha256": "cf176cec86efa45c98e242a7d0f0ba72b45627a72105636fce520791e719454e",
       "why": "Vulkan 加载器",
       "linkMode": "link"
     },
     {
       "rel": "webview2_integration.dll",
       "size": 31560,
-      "sha256": "186101f31d3ed6cd3e49ac0074790edddf83c8343158352dccb674ec5af7e85d",
+      "sha256": "6965a862a186b5b1ffa64867a2415da3e7a9675d8b7f831168c5359c61c506ee",
       "why": "Edge 侧 WebView2 集成",
       "linkMode": "link"
     }
   ],
-  "referenceVersion": "158.0.4370.33"
+  "referenceVersion": "158.0.4370.45"
 }

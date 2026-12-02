@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
   webview2-lite · 载荷层
-  从 Edge 官方载荷（zip 或已解开的版本目录）里按保留清单挑出 29 个文件，
+  从 Edge 官方载荷（zip 或已解开的版本目录）里按保留清单挑出 28 个文件，
   落到 staging 目录，并产出可核对的构建报告。
 #>
 
@@ -73,7 +73,7 @@ function Get-Wv2PayloadSourceInfo {
 function Expand-Wv2Payload {
     <#
       .SYNOPSIS
-        按保留清单把 29 个文件写进 OutDir（不整包解压）。
+        按保留清单把 28 个文件写进 OutDir（不整包解压）。
       .OUTPUTS
         [pscustomobject] Files = @({ rel; size; sha256 })
     #>

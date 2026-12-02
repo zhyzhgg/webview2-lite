@@ -63,7 +63,9 @@ function Resolve-TargetVersion {
 function Invoke-BuildOnly {
     param([string]$Source, [string]$Ver)
     $profile = Get-Wv2Profile -ProfilePath $ProfilePath -Version $Ver
-    if ($profile.fileCount -ne 29) { Write-Wv2Log ("警告：保留清单不是 29 条（实际 $($profile.fileCount)）") 'warn' }
+    # 清单自洽性：fileCount 必须等于实际条目数（不硬编码条数，改清单时只需改 lite.json）
+    $profCount = @($profile.files).Count
+    if ($profile.fileCount -ne $profCount) { Write-Wv2Log ("警告：清单 fileCount=$($profile.fileCount) 与实际条目 $profCount 不一致") 'warn' }
 
     $stageRoot = Join-Path $OutDir $Ver
     $stageDir  = Join-Path $stageRoot ('WebView2Lite-{0}-x64' -f $Ver)
@@ -151,11 +153,13 @@ function Invoke-Build {
 
     Write-Wv2Log ("编译安装包（ISCC：{0}）" -f $iscc) 'step'
     # 安装包向导里显示的载荷体积，从构建报告取（避免写死 520.6）
-    $payloadMB = '520.6'
+    $payloadMB = '509.8'
+    $payloadCount = '28'
     $repPath = Join-Path $StageRoot 'build-report.json'
     if (Test-Path -LiteralPath $repPath) {
         $rep = Read-Wv2Json -Path $repPath
         $payloadMB = ([double]$rep.totalBytes / 1MB).ToString('0.0', [Globalization.CultureInfo]::InvariantCulture)
+        $payloadCount = [string]$rep.fileCount
     }
     $isccArgs = @(
         "/DMyVersion=$Ver"
@@ -163,6 +167,7 @@ function Invoke-Build {
         "/DRepoRoot=$repoRoot"
         "/DOutDir=$outInstaller"
         "/DPayloadMB=$payloadMB"
+        "/DPayloadCount=$payloadCount"
         $iss
     )
     $log = Join-Path $outInstaller 'iscc.log'
@@ -182,9 +187,9 @@ function Invoke-Build {
     if ($RepoSlug) {
         $url = ('https://github.com/{0}/releases/download/v{1}/{2}' -f $RepoSlug, $Ver, $setup.Name)
     }
-    # 从构建报告取实际值（别写死 29 / 固定字节数：换版本后大小会变）
+    # 从构建报告取实际值（别写死条数 / 固定字节数：换版本后大小会变）
     $repPath = Join-Path $StageRoot 'build-report.json'
-    $fileCount = 29
+    $fileCount = 0
     $installedBytes = [long]0
     if (Test-Path -LiteralPath $repPath) {
         $rep = Read-Wv2Json -Path $repPath

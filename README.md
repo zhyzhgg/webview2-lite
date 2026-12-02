@@ -1,6 +1,6 @@
 # webview2-lite
 
-把 **Edge 官方载荷**里的 29 个文件取出来，做成系统级 WebView2 运行时的中文安装包 —— 版本自己跟，不必等第三方精简包更新。
+把 **Edge 官方载荷**里的 28 个文件取出来，做成系统级 WebView2 运行时的中文安装包 —— 版本自己跟，不必等第三方精简包更新。
 
 产出的运行时与官方二进制**逐字节一致**（只是裁掉了不用的部分），并可与便携 Edge 做**硬链接去重**：同一版本下 520.6 MiB 的运行时目录实际只占约 5.5 MiB。
 
@@ -8,9 +8,9 @@
 
 | 动作 | 说明 |
 |---|---|
-| 出安装包 | 从 Edge 便携 zip（或已解开的版本目录）取 29 文件 → 编译成单个 `WebView2Lite-Setup-<ver>-x64.exe`（约 187 MB，中文向导） |
+| 出安装包 | 从 Edge 便携 zip（或已解开的版本目录）取 28 文件 → 编译成单个 `WebView2Lite-Setup-<ver>-x64.exe`（约 187 MB，中文向导） |
 | 安装/更新 | 铺到 `%ProgramFiles(x86)%\Microsoft\EdgeWebView\Application\<ver>`，写 `EdgeUpdate\Clients\{F3017226}`，注册「程序和功能」卸载项 |
-| 联动去重 | `-Action Link`：把 29 个文件做成指向便携 Edge 同版本的硬链接（同卷前提），空间从 520.6 MiB 降到约 5.5 MiB |
+| 联动去重 | `-Action Link`：把 28 个文件做成指向便携 Edge 同版本的硬链接（同卷前提），空间从 520.6 MiB 降到约 5.5 MiB |
 | 更新封堵 | 服务/计划任务/策略/目录 ACL 四层（+EdgeCore），让更新器没法把运行时装回完整版 |
 | 维护 | `-Action Clean`（清旧版本目录）、`-Action Tidy`（清别人的死卸载项与孤儿卸载器文件）、`-Action Purge`（清机器上的官方运行时） |
 
@@ -58,7 +58,7 @@ WebView2Lite-Setup-<ver>-x64.exe /VERYSILENT /RESULT=<json>   静默，结果写
 - `-EdgeRoot`：便携包根，例如 `C:\App\Edge_Portable`
 - `-PayloadZip`：手边有 Edge zip 就给，会自动抽出必须实拷的那 2 个文件
 
-它做四件事：建 27 条硬链接 → 从 zip 抽出 2 个实拷文件 → 把 `Clients pv` 翻到新版本 → 清掉旧版本目录。
+它做四件事：建 26 条硬链接 → 从 zip 抽出 2 个实拷文件 → 把 `Clients pv` 翻到新版本 → 清掉旧版本目录。
 
 **装的时候也会自动做**：安装包探测到「同版本便携 Edge」时会多出一个勾选项「检测到同版本便携 Edge 时改用硬链接（省约 515 MiB）」，默认勾上；静默安装用 `/LINK=off` 关掉（默认 auto）。联动失败不阻断安装，自动保持完整副本。
 
@@ -117,12 +117,12 @@ WebView2Lite-Setup-<ver>-x64.exe /VERYSILENT /RESULT=<json>   静默，结果写
 ```
 build/build.ps1              构建入口：BuildOnly / Build / Verify / Clean
 build/lib/                   Payload(取文件) Guard(进程) Install(注册) Link(去重) Optimize(封堵)
-build/profiles/lite.json     29 条保留清单（含每个文件"为什么留"、linkMode）
+build/profiles/lite.json     28 条保留清单（含每个文件"为什么留"、linkMode）
 build/installer/             Inno 脚本 + 中文语言文件
 tools/wv2lite.ps1            运行时命令行（安装器、脚本、将来的面板共用）
 tools/wv2probe.ps1           安装器向导阶段的轻量探测
 tests/                       A 静态 / B 构造级 / C 真实比对
-docs/设计说明.md              29 文件的由来、体积账、封堵四层（+兼容键）与边界、联动原理
+docs/设计说明.md              28 文件的由来、体积账、封堵四层（+兼容键）与边界、联动原理
 docs/集成契约.md              CLI 开关、退出码、结果 JSON、状态读取
 ```
 

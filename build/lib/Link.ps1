@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
   webview2-lite · 联动模式（去重）
-  把 WebView2 版本目录里的 27 个文件做成指向便携 Edge 同版本目录的硬链接，
+  把 WebView2 版本目录里的 26 个文件做成指向便携 Edge 同版本目录的硬链接，
   另外 2 个（被 Edge 侧瘦身删掉的）从随包 fallback 目录实拷。
   收益：520.6 MiB → 5.5 MiB；代价：必须与便携 Edge 同卷、同版本。
 #>
@@ -334,7 +334,7 @@ function Install-Wv2LinkedRuntime {
             if (Test-Path -LiteralPath $target) {
                 $oldDir = Join-Path $InstallRoot ('.old-' + [guid]::NewGuid().ToString('n').Substring(0, 8))
                 # 必须用 [IO.Directory]::Move：PowerShell 的 Move-Item 改名失败时会退化成
-                # "逐个搬子文件"，把目录搬成半截（真机上撞到过 29 个文件变 22 个）。
+                # "逐个搬子文件"，把目录搬成半截（真机上撞到过 28 个文件变 22 个）。
                 try { [System.IO.Directory]::Move($target, $oldDir) }
                 catch {
                     # Windows 不允许改名"里面有打开文件的目录"。这时**绝不删目录**——
@@ -342,7 +342,7 @@ function Install-Wv2LinkedRuntime {
                     # 宁可保留完整副本、放弃这次去重。
                     Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
                     Write-Wv2Log ("目标目录正被占用，无法原地替换：保留现状（完整副本），本次不去重。原因：{0}" -f $_.Exception.Message) 'warn'
-                    # 什么都没换成：别再声称"链接了 27 个"，否则结果 JSON 会骗调用方
+                    # 什么都没换成：别再声称"链接了 26 个"，否则结果 JSON 会骗调用方
                     $result.linked = @()
                     $result.copied = @()
                     # 目录内容没动过、且完整 → 按契约把 pv 指过来（否则调用方拿到 pv 仍旧值）
@@ -383,7 +383,7 @@ function Install-Wv2LinkedRuntime {
         try {
             $mk = Join-Path $target '.linked'
             [IO.File]::WriteAllText($mk, "linked at " + (Get-Date).ToString('s') + "`r`n")
-            # 隐藏+系统：Get-ChildItem 默认不列它，文件计数仍是 29
+            # 隐藏+系统：Get-ChildItem 默认不列它，文件计数仍是 28
             (Get-Item -LiteralPath $mk -Force).Attributes = [IO.FileAttributes]::Hidden -bor [IO.FileAttributes]::System
         } catch { }
 
