@@ -84,11 +84,11 @@ WebView2Lite-Setup-<ver>-x64.exe /VERYSILENT /RESULT=<json>   静默，结果写
 `.github/workflows/inbox-watch.yml` 每周六 09:1x（CST，≈补丁星期二 **+4 天**，与本机 4 天的更新推迟对齐）在
 `windows-2025` runner 上读 `C:\Windows\System32\Microsoft-Edge-WebView\*.manifest`，拿到 OS inbox 组件的 Edge 版本：
 
-- 版本 **比我们已发布的新** → 开一条 `inbox-update` Issue（标题带版本号、assignee 是你、正文 @你），**不自动构建**；
+- 版本 **比我们已发布的新** → 开一条 `inbox-update` Issue（标题带版本号、指派给你），**不自动构建**；
 - 版本相同或更旧（runner 镜像滞后）→ 什么都不做；
 - 已存在同版本的未关闭 Issue → 跳过，不重复打扰。
 
-收邮件需要仓库页 **Watch → Custom → 勾选 `Issues`**。想立刻验证链路：`gh workflow run inbox-watch.yml -f force=true`。
+收邮件靠 Issue 的 **assignee** 指派（一次检测一封）；另可在仓库页 **Watch → Custom → 勾选 `Issues`** 作兜底。想立刻验证链路：`gh workflow run inbox-watch.yml -f force=true`。
 
 > 触发不靠 GitHub 的 cron：2026-12-04 实测同一个外部闹钟（GAS）在另一个仓库上跑 cron 只 25% 命中、
 > 且有整天 0 触发；改为**外部调 `workflow_dispatch`**（dispatch → runner 开跑实测 0.1 分钟）。

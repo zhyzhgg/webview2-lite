@@ -14,8 +14,9 @@ name: inbox-watch
 #   · 公开仓库连续 60 天无活动会被 GitHub 自动停用 schedule；这个仓库封箱后必然中招。
 #     只保留 workflow_dispatch 就不受那条规则约束。
 #
-# 通知机制：Issue 由 GITHUB_TOKEN 创建；通知由订阅驱动 —— 仓库页
-# Watch → Custom → 勾选 Issues（另有 assignee + 正文 @提及 兜底）。
+# 通知机制：Issue 由 GITHUB_TOKEN 创建（它不会触发新的 workflow），所以通知只靠两条 ——
+#   · assignee：建 Issue 时指派给仓库所有者（主通道，一次检测一封邮件）；
+#   · 兜底：仓库页 Watch → Custom → 勾选 Issues。正文不再裸 @（会重复发一封）。
 
 on:
   workflow_dispatch:
@@ -182,10 +183,11 @@ jobs:
               ''
               '构建完成后本 Issue 可关闭。'
               ''
-              '> 巡检每周六 09:00（CST）执行，锚定「补丁星期二 +4 天」，与本地更新推迟（4 天）对齐。'
+              '> 巡检每周六 09:1x（CST）执行（外部闹钟调 workflow_dispatch），锚定「补丁星期二 +4 天」，与本地更新推迟（4 天）对齐。'
               "> 本次运行：$run"
               ''
-              "@$env:OWNER"
+              # 这里**故意不放** @ 提及：正文裸 @ 会让 GitHub 再发一封「mentioned you」，
+              # 与下面的 --assignee 重复（2026-12-04 实测一次检测收到 2 封邮件）。只留 assignee。
           )
           $body = $lines -join "`r`n"
 
