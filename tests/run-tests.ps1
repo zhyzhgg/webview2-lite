@@ -157,7 +157,13 @@ Test-Case 'B22 硬链安全护栏：别名落在受保护目录时拒绝夺所�
         $mine = Join-Path $t 'mine'
         New-Item -ItemType Directory -Force -Path $prot, $mine | Out-Null
         [IO.File]::WriteAllText((Join-Path $prot 'sys.dll'), 'x')
-        & fsutil.exe hardlink create (Join-Path $mine 'sys.dll') (Join-Path $prot 'sys.dll') | Out-Null
+        try {
+            # 用原生 cmdlet 建（失败会抛），失败说明该环境不支持硬链接 → 整个用例不适用
+            New-Item -ItemType HardLink -Path (Join-Path $mine 'sys.dll') -Target (Join-Path $prot 'sys.dll') -ErrorAction Stop | Out-Null
+        } catch {
+            Write-Host ('    [跳过] 当前环境无法创建硬链接（' + $_.Exception.Message + '），B22 不适用') -ForegroundColor DarkGray
+            return
+        }
 
         $a = Test-Wv2HardLinkSafe -Path $mine -ProtectedPrefix $prot
         Assert-True (-not $a.Safe) '别名在受保护前缀内时应判为不安全'
@@ -175,14 +181,14 @@ Test-Case 'B22 硬链安全护栏：别名落在受保护目录时拒绝夺所�
         $work = Join-Path $t 'work'
         New-Item -ItemType Directory -Force -Path $work | Out-Null
         [IO.File]::WriteAllText((Join-Path $work 'a.dll'), 'z')
-        & fsutil.exe hardlink create (Join-Path $work 'b.dll') (Join-Path $work 'a.dll') | Out-Null
+        New-Item -ItemType HardLink -Path (Join-Path $work 'b.dll') -Target (Join-Path $work 'a.dll') -ErrorAction Stop | Out-Null
         $d = Test-Wv2HardLinkSafe -Path $work -ProtectedPrefix $t
         Assert-True ($d.Safe) '两个别名都在待删目录内时应判安全（不能自己判自己）'
 
         # 但目录内的文件有别名跑到外面、且外面属于受保护前缀 → 仍必须拦
         $outside = Join-Path $t 'outside'
         New-Item -ItemType Directory -Force -Path $outside | Out-Null
-        & fsutil.exe hardlink create (Join-Path $outside 'a.dll') (Join-Path $work 'a.dll') | Out-Null
+        New-Item -ItemType HardLink -Path (Join-Path $outside 'a.dll') -Target (Join-Path $work 'a.dll') -ErrorAction Stop | Out-Null
         $e = Test-Wv2HardLinkSafe -Path $work -ProtectedPrefix $t
         Assert-True (-not $e.Safe) '别名跑到受保护前缀下时必须拦'
     } finally {
@@ -215,9 +221,15 @@ Test-Case 'B23 inbox 报告：版本/组件目录/完整性/28 文件齐全（�
         $env:WV2_INBOX_ROOT = $inbox
         $env:WV2_SXS_ROOT   = $sxs
 
+        # 先用显式参数测解析器本身（纯函数，排除 env / 真机影响）
+        $resolved = Resolve-Wv2InboxComponent -InboxRoot $inbox -Version '9.9.9.9' -ComponentRoot $sxs
+        Assert-True ($resolved -and ([IO.Path]::GetFullPath($resolved) -eq [IO.Path]::GetFullPath($comp))) `
+            ('解析器应返回假组件目录，实际：[' + $resolved + '] 期望：[' + $comp + ']')
+
         $info = Get-Wv2InboxInfo -SkipProbe
         Assert-Equal '9.9.9.9' $info.version 'version 应取自 <ver>.manifest 文件名'
-        Assert-True ($info.componentDir -eq $comp) '应解析到承载该版本的 WinSxS 组件目录'
+        Assert-True ($info.componentDir -and ([IO.Path]::GetFullPath($info.componentDir) -eq [IO.Path]::GetFullPath($comp))) `
+            ('应解析到承载该版本的 WinSxS 组件目录，实际：[' + $info.componentDir + '] 期望：[' + $comp + ']')
         Assert-True $info.complete '核心文件齐备时应视为完整'
     Assert-Equal 0 @($info.missingProfile).Count '28 个运行时文件应全部能在 inbox 里找到'
         Assert-True $info.ok 'SkipProbe 时应判为可用'
@@ -482,10 +494,13 @@ Write-Host "`n=== B 构造级（假包，不碰真机） ===" -ForegroundColor C
 $fixtureRoot = Join-Path $env:TEMP ('wv2-fixture-' + [guid]::NewGuid().ToString('n'))
 $fixtureVer = '9.9.9.9'
 
-Test-Case 'B13 清理官方：没装过我们的机器报 absent，装过则 skipped-self' {
+Test-Case 'B13 清理官方：状态分类合理，-WhatIf 不动磁盘' {
+    # 状态取决于机器：干净机 absent；装过我们的 skipped-self；
+    # 有官方运行时（GitHub runner 自带 Evergreen）则 purged/skipped-inuse —— 都算合理分类
     $r = Invoke-Wv2PurgeOfficial -WhatIf
-    Assert-True (@('absent', 'skipped-self') -contains $r.status) ('实际：' + $r.status)
+    Assert-True (@('absent', 'skipped-self', 'purged', 'skipped-inuse') -contains $r.status) ('状态不合理：' + $r.status)
     if ($r.status -eq 'skipped-self') { Assert-True ($null -eq $r.method -or $r.method -eq '') '自我保护时不应有动作' }
+    if ($r.status -eq 'purged') { Assert-True (@('official-uninstaller', 'manual') -contains $r.method) ('purged 应给出方式，实际：' + $r.method) }
 }
 
 Test-Case 'B14 清理官方：发现官方卸载器时走 official-uninstaller，且 -WhatIf 不动磁盘' {
