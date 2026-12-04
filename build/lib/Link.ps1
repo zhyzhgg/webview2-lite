@@ -3,7 +3,7 @@
   webview2-lite · 联动模式（去重）
   把 WebView2 版本目录里的 26 个文件做成指向便携 Edge 同版本目录的硬链接，
   另外 2 个（被 Edge 侧瘦身删掉的）从随包 fallback 目录实拷。
-  收益：520.6 MiB → 5.5 MiB；代价：必须与便携 Edge 同卷、同版本。
+  收益：509.8 MiB → 约 5.5 MiB；代价：必须与便携 Edge 同卷、同版本。
 #>
 
 function Initialize-Wv2HardLinkApi {

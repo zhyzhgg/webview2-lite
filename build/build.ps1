@@ -152,7 +152,7 @@ function Invoke-Build {
     New-Item -ItemType Directory -Force -Path $outInstaller | Out-Null
 
     Write-Wv2Log ("编译安装包（ISCC：{0}）" -f $iscc) 'step'
-    # 安装包向导里显示的载荷体积，从构建报告取（避免写死 520.6）
+    # 安装包向导里显示的载荷体积，从构建报告取（别写死体积）
     $payloadMB = '509.8'
     $payloadCount = '28'
     $repPath = Join-Path $StageRoot 'build-report.json'

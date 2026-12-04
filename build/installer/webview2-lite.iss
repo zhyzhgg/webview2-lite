@@ -507,7 +507,7 @@ begin
   begin
     Parent := OptPage.Surface;
     Left := 0; Top := Y; Width := OptPage.SurfaceWidth; Height := LH;
-    Caption := '检测到同版本便携 Edge 时改用硬链接（省约 515 MiB）';
+    Caption := '检测到同版本便携 Edge 时改用硬链接（省约 504 MiB）';
     Checked := True;
     Enabled := (DetPortableVer = MyVer);
     Visible := (DetPortableVer = MyVer);
