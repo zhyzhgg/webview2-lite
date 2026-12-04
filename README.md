@@ -81,7 +81,7 @@ WebView2Lite-Setup-<ver>-x64.exe /VERYSILENT /RESULT=<json>   静默，结果写
 
 ## inbox 版本巡检（纯云端，只通知不构建）
 
-`.github/workflows/inbox-watch.yml` 每周六 09:00（CST，≈补丁星期二 **+4 天**，与本机 4 天的更新推迟对齐）在
+`.github/workflows/inbox-watch.yml` 每周六 09:1x（CST，≈补丁星期二 **+4 天**，与本机 4 天的更新推迟对齐）在
 `windows-2025` runner 上读 `C:\Windows\System32\Microsoft-Edge-WebView\*.manifest`，拿到 OS inbox 组件的 Edge 版本：
 
 - 版本 **比我们已发布的新** → 开一条 `inbox-update` Issue（标题带版本号、assignee 是你、正文 @你），**不自动构建**；
@@ -90,8 +90,10 @@ WebView2Lite-Setup-<ver>-x64.exe /VERYSILENT /RESULT=<json>   静默，结果写
 
 收邮件需要仓库页 **Watch → Custom → 勾选 `Issues`**。想立刻验证链路：`gh workflow run inbox-watch.yml -f force=true`。
 
-> 注意 GitHub 的规则：**仓库连续 60 天没有提交活动，定时 workflow 会被自动停用**。这个仓库平时不会有提交，
-> 所以每两个月在 Actions 页手动跑一次（或随便提一个 commit）即可保活；也可以在 Actions 页看到 "disabled" 时一键重新启用。
+> 触发不靠 GitHub 的 cron：2026-12-04 实测同一个外部闹钟（GAS）在另一个仓库上跑 cron 只 25% 命中、
+> 且有整天 0 触发；改为**外部调 `workflow_dispatch`**（dispatch → runner 开跑实测 0.1 分钟）。
+> 顺带的好处：GitHub 那条「**仓库连续 60 天没有提交，定时 workflow 自动停用**」的规则只管 `schedule`，
+> 本仓库封箱后不会再提交，所以 `schedule` 已删除、只留 `workflow_dispatch`，永远不会被自动停用。
 
 ## 三合一模式（与系统自带组件共享文件，省 504 MiB）
 

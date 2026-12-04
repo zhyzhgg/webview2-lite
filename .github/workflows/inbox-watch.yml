@@ -4,15 +4,20 @@ name: inbox-watch
 # C:\Windows\System32\Microsoft-Edge-WebView\<ver>.manifest，拿到 OS inbox 组件的 Edge 版本，
 # 与我们已发布的版本比较；runner 更新时开一条 Issue 通知，**不自动构建**。
 #
-# 时间锚：每周六 01:00 UTC = 09:00 CST，正好"补丁星期二 +4 天"，
-# 与本机 DeferQualityUpdatesPeriodInDays=4 的推迟对齐。
+# 触发方式：**外部闹钟**（Google Apps Script 每周六 09:1x 调 workflow_dispatch REST API），
+# 时间锚仍是"补丁星期二 +4 天"，与本机 DeferQualityUpdatesPeriodInDays=4 的推迟对齐。
+#
+# 为什么不用 GitHub 自带的 schedule（2026-12-04 实测后移除）：
+#   · 同一个 GAS 项目给 kugou 仓库跑 schedule 时，40 个槽位只落地 10 次（命中率 25%，
+#     且有整天 0 触发），延迟从 33 分钟到近 4 小时；dispatch 则由外部触发，
+#     dispatch → runner 开跑实测 0.1 分钟。
+#   · 公开仓库连续 60 天无活动会被 GitHub 自动停用 schedule；这个仓库封箱后必然中招。
+#     只保留 workflow_dispatch 就不受那条规则约束。
 #
 # 通知机制：Issue 由 GITHUB_TOKEN 创建；通知由订阅驱动 —— 仓库页
 # Watch → Custom → 勾选 Issues（另有 assignee + 正文 @提及 兜底）。
 
 on:
-  schedule:
-    - cron: '0 1 * * 6'
   workflow_dispatch:
     inputs:
       force:
