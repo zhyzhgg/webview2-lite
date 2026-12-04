@@ -335,7 +335,7 @@ try {
                                 copied   = @($lr.copied).Count
                             }) -Force
                             switch ($lr.status) {
-                                'ok'            { Write-Wv2Log ("已改为硬链接：链接 {0} 个、实拷 {1} 个（省约 515 MiB）" -f @($lr.linked).Count, @($lr.copied).Count) 'ok' }
+                                'ok'            { Write-Wv2Log ("已改为硬链接：链接 {0} 个、实拷 {1} 个（省约 504 MiB）" -f @($lr.linked).Count, @($lr.copied).Count) 'ok' }
                                 'up-to-date'    { Write-Wv2Log '本来就是联动目录，未做改动' }
                                 'skipped-inuse' { Write-Wv2Log '目标目录正被占用，本次保持完整副本（运行时正常，只是没去重）' 'warn' }
                                 'planned'       { Write-Wv2Log '（演练模式：只列计划）' 'warn' }
