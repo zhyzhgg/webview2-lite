@@ -165,8 +165,14 @@ Test-Case 'B22 硬链安全护栏：别名落在受保护目录时拒绝夺所�
             return
         }
 
+        # 先确认 fsutil 真能列出两条别名：否则"判安全"可能只是因为枚举失败（原用例会静默通过）
+        $raw = @(& fsutil.exe hardlink list (Join-Path $mine 'sys.dll') 2>&1 | Where-Object { $_ })
+        Assert-True ($raw.Count -ge 2) ('fsutil 应列出 >=2 条硬链接，实际 ' + $raw.Count + ' 条：' + ($raw -join ' | '))
+
         $a = Test-Wv2HardLinkSafe -Path $mine -ProtectedPrefix $prot
-        Assert-True (-not $a.Safe) '别名在受保护前缀内时应判为不安全'
+        Assert-True (-not $a.Safe) ('别名在受保护前缀内时应判为不安全（Safe=' + $a.Safe +
+            '；Reason=' + $a.Reason + '；枚举到的别名=' + (@($a.Aliases) -join ' | ') +
+            '；fsutil 原文=' + ($raw -join ' | ') + '）')
         Assert-True ($a.Reason -ne '') '应给出原因'
 
         $b = Test-Wv2HardLinkSafe -Path $mine -ProtectedPrefix (Join-Path $t 'nowhere')
