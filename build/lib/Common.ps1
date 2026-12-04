@@ -75,6 +75,33 @@ function Write-Wv2Log {
     }
 }
 
+function Get-Wv2LongPath {
+    <#
+      .SYNOPSIS
+        把 8.3 短名（RUNNER~1、PROGRA~1）展开成长名。
+      .DESCRIPTION
+        Windows 没有托管 API 做这件事，而 .NET 的 GetFullPath / DirectoryInfo.FullName 都只
+        "原样保留"输入形态。2026-12-04 GitHub runner 上实测踩到：$env:TEMP 是短名
+        C:\Users\RUNNER~1\...，而 fsutil hardlink list 打印的是长名 \Users\runneradmin\...，
+        纯字符串前缀比较因此失配 —— 护栏会误判"没有外部别名"，随后 takeown 到系统组件上。
+        这里用 kernel32!GetLongPathNameW 统一展开；失败时原样返回（不抛）。
+    #>
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $Path }
+    try {
+        if (-not ('Wv2LongPathNative' -as [type])) {
+            Add-Type -Namespace Wv2 -Name LongPathNative -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+public static extern uint GetLongPathNameW(string shortPath, System.Text.StringBuilder longPath, uint bufferLength);
+'@ -ErrorAction Stop
+        }
+        $sb = New-Object System.Text.StringBuilder 1024
+        $n = [Wv2.LongPathNative]::GetLongPathNameW($Path, $sb, 1024)
+        if ($n -gt 0) { return $sb.ToString() }
+    } catch { }
+    return $Path
+}
+
 function Test-Wv2HardLinkSafe {
     <#
       .SYNOPSIS
@@ -105,9 +132,13 @@ function Test-Wv2HardLinkSafe {
         $ProtectedPrefix = @($env:SystemRoot, $env:ProgramFiles, ${env:ProgramFiles(x86)}) |
                            Where-Object { $_ } | Select-Object -Unique
     }
+    # 全部展开成长名再比：短名(8.3)与长名混用会导致前缀比较失配（runner 上实测）
+    $ProtectedPrefix = @($ProtectedPrefix | Where-Object { $_ } | ForEach-Object {
+        (Get-Wv2LongPath ([IO.Path]::GetFullPath($_))).TrimEnd('\') })
     # 默认把"正在处理的对象自己"排除掉：它自己的那条别名不算外部硬链
     if (-not $ExcludePrefix) { $ExcludePrefix = @($Path) }
-    $excl = @($ExcludePrefix | Where-Object { $_ } | ForEach-Object { ([IO.Path]::GetFullPath($_)).TrimEnd('\') })
+    $excl = @($ExcludePrefix | Where-Object { $_ } | ForEach-Object {
+        (Get-Wv2LongPath ([IO.Path]::GetFullPath($_))).TrimEnd('\') })
 
     $files = @(Get-ChildItem -LiteralPath $Path -File -ErrorAction SilentlyContinue | Select-Object -First $Sample)
     if (-not $files) {
@@ -121,7 +152,8 @@ function Test-Wv2HardLinkSafe {
         if ($aliases.Count -le 1) { continue }
         $root = ([IO.Path]::GetPathRoot($f.FullName)).TrimEnd('\')
         foreach ($a in $aliases) {
-            $full = if ($a.StartsWith('\')) { $root + $a } else { $a }
+            $full = if ($a.StartsWith('\')) { $root + $a } else { [string]$a }
+            $full = Get-Wv2LongPath $full
 
             $isSelf = $false
             foreach ($e in $excl) {

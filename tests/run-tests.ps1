@@ -169,6 +169,10 @@ Test-Case 'B22 硬链安全护栏：别名落在受保护目录时拒绝夺所�
         $raw = @(& fsutil.exe hardlink list (Join-Path $mine 'sys.dll') 2>&1 | Where-Object { $_ })
         Assert-True ($raw.Count -ge 2) ('fsutil 应列出 >=2 条硬链接，实际 ' + $raw.Count + ' 条：' + ($raw -join ' | '))
 
+        # 8.3 短名/长名混用必须仍能判出来（runner 的 $env:TEMP 是 RUNNER~1 形态）
+        Assert-True ((Get-Wv2LongPath $prot) -ne '') 'Get-Wv2LongPath 不应返回空'
+        Assert-True ((Get-Wv2LongPath $prot).Length -ge $prot.Length) '长名应不短于输入'
+
         $a = Test-Wv2HardLinkSafe -Path $mine -ProtectedPrefix $prot
         Assert-True (-not $a.Safe) ('别名在受保护前缀内时应判为不安全（Safe=' + $a.Safe +
             '；Reason=' + $a.Reason + '；枚举到的别名=' + (@($a.Aliases) -join ' | ') +
