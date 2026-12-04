@@ -346,17 +346,37 @@ function Uninstall-Wv2Runtime {
         $result.status = 'up-to-date'
         return $result
     }
+    $failedDirs = New-Object System.Collections.ArrayList
+    $removedDirs = New-Object System.Collections.ArrayList
     foreach ($d in $dirs) {
         if (-not $WhatIf -and (Test-Wv2VersionInUse -VersionDir $d.FullName)) {
             Write-Wv2Log ("目录正被使用，跳过：$($d.FullName)") 'warn'
+            [void]$failedDirs.Add($d.FullName)
             continue
         }
         if ($WhatIf) { Write-Wv2Log ("[计划] 删除 {0}" -f $d.FullName) ; continue }
-        Remove-Item -LiteralPath $d.FullName -Recurse -Force
-        Write-Wv2Log ("已删除 {0}" -f $d.FullName) 'ok'
+        try {
+            Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction Stop
+            [void]$removedDirs.Add($d.FullName)
+            Write-Wv2Log ("已删除 {0}" -f $d.FullName) 'ok'
+        } catch {
+            Write-Wv2Log ("删除失败：{0}（{1}）" -f $d.FullName, $_.Exception.Message) 'warn'
+            [void]$failedDirs.Add($d.FullName)
+        }
     }
-    Remove-Wv2ClientRegistry -WhatIf:$WhatIf
-    $result.status = 'ok'
+    if (-not $WhatIf) {
+        # 卸载只删运行时版本目录；{app} 下的脚本与目录交给安装器自己的文件清单
+        Remove-Wv2ClientRegistry -WhatIf:$WhatIf
+    }
+    $result | Add-Member -NotePropertyName removedDirs -NotePropertyValue @($removedDirs) -Force
+    $result | Add-Member -NotePropertyName failedDirs  -NotePropertyValue @($failedDirs) -Force
+    if (@($failedDirs).Count -gt 0) {
+        # 关键：不能报 ok —— 安装器靠这个状态决定是否中止卸载（否则就是"假成功"）
+        $result.status = 'partial'
+        $result.errors = @(@($failedDirs) | ForEach-Object { '未能删除：' + $_ })
+    } else {
+        $result.status = 'ok'
+    }
     return $result
 }
 
@@ -569,4 +589,115 @@ function Get-Wv2Status {
         optimize     = $state
         edgeWebViewRoot = (Get-Wv2EdgeWebViewRoot)
     }
+}
+
+function Get-Wv2HostCacheRoots {
+    <#
+      .SYNOPSIS
+        列出各宿主程序的 EBWebView 根目录（只读探测）。
+      .DESCRIPTION
+        典型布局：%LOCALAPPDATA%\<宿主程序>\EBWebView\{Default\Cache,...}
+        UWP/打包应用另有 %LOCALAPPDATA%\Packages\<包族名>\LocalCache\...，一并纳入。
+      .PARAMETER LocalAppData
+        仅供测试注入（默认 $env:LOCALAPPDATA）。
+    #>
+    param([string]$LocalAppData)
+    if (-not $LocalAppData) { $LocalAppData = $env:LOCALAPPDATA }
+    $out = New-Object System.Collections.ArrayList
+    if ([string]::IsNullOrWhiteSpace($LocalAppData) -or -not (Test-Path -LiteralPath $LocalAppData)) { return @() }
+    foreach ($d in @(Get-ChildItem -LiteralPath $LocalAppData -Directory -Force -ErrorAction SilentlyContinue)) {
+        $eb = Join-Path $d.FullName 'EBWebView'
+        if (Test-Path -LiteralPath $eb) { [void]$out.Add([pscustomobject]@{ host = $d.Name; root = $eb }) }
+    }
+    $pkgs = Join-Path $LocalAppData 'Packages'
+    if (Test-Path -LiteralPath $pkgs) {
+        foreach ($d in @(Get-ChildItem -LiteralPath $pkgs -Directory -Force -ErrorAction SilentlyContinue)) {
+            $eb = Join-Path $d.FullName 'LocalCache\EBWebView'
+            if (Test-Path -LiteralPath $eb) { [void]$out.Add([pscustomobject]@{ host = $d.Name; root = $eb }) }
+        }
+    }
+    return @($out)
+}
+
+function Get-Wv2HostCacheTargets {
+    <#
+      .SYNOPSIS
+        白名单：相对 EBWebView 根的**可再生缓存**子目录。
+      .DESCRIPTION
+        红线（2026-12-04 定）：绝不整目录删 EBWebView —— 登录态/Cookie/本地数据库都在
+        Default\ 下的 Cookies、Login Data、Web Data、Local Storage、IndexedDB、Network 等处。
+        这里只允许逐条列出的纯缓存目录；不在名单里的路径一律不碰，也不做通配。
+    #>
+    return @(
+        'Default\Cache'
+        'Default\Code Cache'
+        'Default\GPUCache'
+        'Default\DawnCache'
+        'Default\DawnGraphiteCache'
+        'Default\DawnWebGPUCache'
+        'Default\GrShaderCache'
+        'Default\ShaderCache'
+        'Default\Service Worker\ScriptCache'
+        # 刻意**不**包含：blob_storage（IndexedDB 引用的 blob 可能在此）、
+        # Service Worker\CacheStorage（离线应用数据）、Network（Cookies/网络状态全在这）
+        'GPUCache'
+        'ShaderCache'
+        'GrShaderCache'
+    )
+}
+
+function Clear-Wv2HostCaches {
+    <#
+      .SYNOPSIS
+        只清各宿主程序的 WebView2 可再生缓存（默认不参与卸载，由用户显式勾选）。
+      .OUTPUTS
+        hosts（每项：host/root/freedBytes/removed/skipped）、freedBytes、removedCount
+    #>
+    param([string]$LocalAppData, [switch]$WhatIf)
+    $targets = @(Get-Wv2HostCacheTargets)
+    $hosts = New-Object System.Collections.ArrayList
+    $totalBytes = [long]0
+    $removedCount = 0
+    foreach ($h in @(Get-Wv2HostCacheRoots -LocalAppData $LocalAppData)) {
+        $freed = [long]0
+        $removed = New-Object System.Collections.ArrayList
+        $skipped = New-Object System.Collections.ArrayList
+        foreach ($rel in $targets) {
+            $path = Join-Path $h.root $rel
+            if (-not (Test-Path -LiteralPath $path)) { continue }
+            # 双保险：路径必须仍在该宿主 EBWebView 根之下（防拼接出界）
+            $full = [IO.Path]::GetFullPath($path)
+            $base = [IO.Path]::GetFullPath($h.root).TrimEnd('\') + '\'
+            if (-not $full.StartsWith($base, [StringComparison]::OrdinalIgnoreCase)) { continue }
+            $bytes = [long]0
+            try { $bytes = [long]((Get-ChildItem -LiteralPath $full -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum) } catch { }
+            if ($WhatIf) { [void]$removed.Add($rel); $freed += $bytes; continue }
+            try {
+                Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction Stop
+                [void]$removed.Add($rel)
+                $freed += $bytes
+            } catch {
+                # 宿主正在运行时会失败：这是正常情况，跳过即可，不是错误
+                [void]$skipped.Add($rel + '（' + $_.Exception.Message + '）')
+            }
+        }
+        if ($removed.Count -gt 0 -or $skipped.Count -gt 0) {
+            [void]$hosts.Add([pscustomobject]@{
+                host       = $h.host
+                root       = $h.root
+                freedBytes = $freed
+                removed    = @($removed)
+                skipped    = @($skipped)
+            })
+            $totalBytes += $freed
+            $removedCount += $removed.Count
+        }
+    }
+    if (-not $WhatIf) {
+        if ($removedCount -gt 0) { Write-Wv2Log ("已清理 {0} 个宿主缓存目录，释放 {1}" -f $removedCount, (Format-Wv2Size $totalBytes)) 'ok' }
+        else { Write-Wv2Log '没有可清理的宿主缓存（或宿主正在运行）' }
+    } else {
+        Write-Wv2Log ("[计划] 可清理 {0} 个宿主缓存目录，约 {1}" -f $removedCount, (Format-Wv2Size $totalBytes))
+    }
+    return [pscustomobject]@{ hosts = @($hosts); freedBytes = $totalBytes; removedCount = $removedCount }
 }

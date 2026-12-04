@@ -140,7 +140,7 @@ Test-Case 'A19 [Files] 里临时抽取条目必须排在载荷之前（固实压
     # 官方文档：solid compression 下 ExtractTemporaryFile 要先解压"它前面所有文件"
     $iss = Get-Content -LiteralPath (Join-Path $repoRoot 'build\installer\webview2-lite.iss') -Raw
     $files = $iss.Substring($iss.IndexOf('[Files]'))
-    $files = $files.Substring(0, $files.IndexOf('[UninstallRun]'))
+    $files = $files.Substring(0, $files.IndexOf('[Code]'))
     $firstDontcopy = $files.IndexOf('dontcopy')
     $payload = $files.IndexOf('PayloadDir')
     Assert-True ($firstDontcopy -ge 0) '应有 dontcopy 临时条目'
@@ -368,7 +368,12 @@ Test-Case 'A5 安装器脚本：注册"程序和功能"卸载项、兼容原版 
     $iss = Get-Content -LiteralPath (Join-Path $repoRoot 'build\installer\webview2-lite.iss') -Raw
     Assert-True ($iss -match '(?m)^AppId=\{\{') 'AppId 固定（卸载项身份）'
     Assert-True ($iss -match '(?m)^UninstallDisplayName=') 'UninstallDisplayName 存在'
-    Assert-True ($iss -match '(?m)^\[UninstallRun\]') 'UninstallRun 段存在'
+    # 2026-12-04：卸载不再用 [UninstallRun]（Inno 不检退出码 → 假成功），改由 InitializeUninstall 亲自跑并校验
+    Assert-True ($iss -notmatch '(?m)^\[UninstallRun\]') '不得再用 [UninstallRun]（无法检查退出码）'
+    Assert-True ($iss -match 'function InitializeUninstall\(\): Boolean;') '有 InitializeUninstall'
+    Assert-True ($iss -match 'Result := False;[^\r\n]*中止卸载') '失败时返回 False 中止卸载'
+    Assert-True ($iss -match 'Code = 42') '区分"文件被占用"（42）'
+    Assert-True ($iss -match 'UninstallSilent') '静默卸载走开关、不弹窗体'
     Assert-True ($iss -notmatch 'CreateUninstallRegKey=no') '不得关闭卸载项注册'
     Assert-True ($iss -notmatch 'Uninstallable=no') '不得标记为不可卸载'
     Assert-True ($iss -match "Param\('UPDATE'") '支持 /UPDATE= 别名（与作者包一致）'
@@ -586,6 +591,66 @@ Test-Case 'B19 CLI Install -WhatIf 正常返回且带 removedVersions（漏属�
     } finally {
         Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
     }
+}
+
+Test-Case 'B25 宿主缓存清理：只删白名单缓存，登录态/本地库一律不动' {
+    # 红线（2026-12-04）：绝不整目录删 EBWebView —— Cookie/登录态/Local Storage/IndexedDB/Network
+    # 都在 Default\ 下，删了等于把各宿主程序的登录全废掉。
+    $fake = Join-Path $script:testStateDir 'fakelocal'
+    New-Item -ItemType Directory -Force -Path $fake | Out-Null
+
+    $defaults = @('Cache', 'Code Cache', 'GPUCache', 'DawnCache', 'GrShaderCache', 'ShaderCache',
+                  'Cookies', 'Login Data', 'Web Data', 'Preferences',
+                  'Local Storage\leveldb', 'IndexedDB\https_x', 'Network', 'Session Storage')
+    foreach ($hostName in 'HostA', 'HostB') {
+        foreach ($d in $defaults) {
+            $p = Join-Path $fake ("$hostName\EBWebView\Default\" + $d)
+            New-Item -ItemType Directory -Force -Path $p | Out-Null
+            if ($d -notmatch 'Cache|Code Cache|ShaderCache') { continue }
+            [IO.File]::WriteAllText((Join-Path $p 'data_0'), ('x' * 64))
+        }
+        $sr = Join-Path $fake ("$hostName\EBWebView\ShaderCache")
+        New-Item -ItemType Directory -Force -Path $sr | Out-Null
+        [IO.File]::WriteAllText((Join-Path $sr 'shader.bin'), ('y' * 32))
+    }
+
+    # 1) WhatIf：只报数，一个都不删
+    $plan = Clear-Wv2HostCaches -LocalAppData $fake -WhatIf
+    Assert-True ($plan.removedCount -gt 0) ('WhatIf 应报出可清理项（实际 ' + $plan.removedCount + '）')
+    Assert-True (Test-Path -LiteralPath (Join-Path $fake 'HostA\EBWebView\Default\Cache')) 'WhatIf 不得真删'
+    Assert-True ($plan.freedBytes -gt 0) ('WhatIf 应算出可释放字节（实际 ' + $plan.freedBytes + '）')
+
+    # 2) 真删：缓存目录消失，敏感目录与文件全部健在
+    $real = Clear-Wv2HostCaches -LocalAppData $fake
+    foreach ($h in 'HostA', 'HostB') {
+        $ev = Join-Path $fake "$h\EBWebView"
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $ev 'Default\Cache')))      ($h + ' 的 Cache 应被删')
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $ev 'Default\Code Cache'))) ($h + ' 的 Code Cache 应被删')
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $ev 'Default\GPUCache')))   ($h + ' 的 GPUCache 应被删')
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $ev 'ShaderCache')))        ($h + ' 的根级 ShaderCache 应被删')
+        # 红线：以下一个都不能少
+        Assert-True (Test-Path -LiteralPath (Join-Path $ev 'Default'))                  ($h + ' 的 Default 目录本身必须还在')
+        Assert-True (Test-Path -LiteralPath (Join-Path $ev 'Default\Cookies'))          ($h + ' 的 Cookies 绝不能被删')
+        Assert-True (Test-Path -LiteralPath (Join-Path $ev 'Default\Login Data'))       ($h + ' 的 Login Data 绝不能被删')
+        Assert-True (Test-Path -LiteralPath (Join-Path $ev 'Default\Web Data'))         ($h + ' 的 Web Data 绝不能被删')
+        Assert-True (Test-Path -LiteralPath (Join-Path $ev 'Default\Preferences'))      ($h + ' 的 Preferences 绝不能被删')
+        Assert-True (Test-Path -LiteralPath (Join-Path $ev 'Default\Local Storage\leveldb')) ($h + ' 的 Local Storage 绝不能被删')
+        Assert-True (Test-Path -LiteralPath (Join-Path $ev 'Default\IndexedDB\https_x'))     ($h + ' 的 IndexedDB 绝不能被删')
+        Assert-True (Test-Path -LiteralPath (Join-Path $ev 'Default\Network'))          ($h + ' 的 Network 绝不能被删')
+        Assert-True (Test-Path -LiteralPath (Join-Path $ev 'Default\Session Storage'))  ($h + ' 的 Session Storage 绝不能被删')
+    }
+    Assert-True (@($real.hosts).Count -ge 2) ('应识别到 2 个宿主（实际 ' + @($real.hosts).Count + '）')
+
+    # 3) 白名单本身不含任何敏感目录名（防以后手滑加进去）
+    $targets = Get-Wv2HostCacheTargets
+    foreach ($bad in 'Cookies', 'Login Data', 'Web Data', 'Local Storage', 'IndexedDB', 'Network',
+                     'Session Storage', 'Preferences', 'blob_storage', 'CacheStorage') {
+        Assert-True (@($targets | Where-Object { $_ -like ('*' + $bad + '*') }).Count -eq 0) ('白名单不得包含 ' + $bad)
+    }
+
+    # 4) 空目录 / 不存在的 LOCALAPPDATA 不报错
+    $none = Clear-Wv2HostCaches -LocalAppData (Join-Path $script:testStateDir 'nope-not-exist')
+    Assert-Equal 0 $none.removedCount '不存在的路径应返回 0 项'
 }
 
 Test-Case 'B20 undo 分类互斥：DoNotUpdate 只算 regvalues，不算 policies' {
@@ -1030,7 +1095,13 @@ Test-Case ('C1 与已安装版本 {0} 逐字节比对（28/28）' -f $ver) {
             $check = Test-Wv2Payload -Dir $stage -Profile $profile -WithHash
             Assert-True $check.Ok ('载荷自检：' + ($check.Problems -join ';'))
             $cmp = Compare-Wv2PayloadWithInstall -Dir $stage -CompareDir $installedDirs[0].FullName
-            Assert-True $cmp.Identical ('差异：' + (($cmp.Differing + $cmp.OnlyInSource + $cmp.OnlyInTarget) -join ';'))
+            # 只要求"清单内文件逐字节一致"：安装目录里可能残留旧清单时代的文件
+            # （2026-12-04 起清单删掉了 onnxruntime.dll，旧安装仍留着它），那不算差异
+            Assert-True (@($cmp.Differing).Count -eq 0) ('内容不同的文件：' + (@($cmp.Differing) -join ';'))
+            Assert-True (@($cmp.OnlyInSource).Count -eq 0) ('载荷有而安装目录没有：' + (@($cmp.OnlyInSource) -join ';'))
+            if (@($cmp.OnlyInTarget).Count -gt 0) {
+                Write-Host ('    [信息] 安装目录里清单之外的文件（旧版本残留，正常）：' + (@($cmp.OnlyInTarget) -join ', ')) -ForegroundColor DarkGray
+            }
         Assert-Equal 28 $cmp.Same '一致文件数'
         }
     }

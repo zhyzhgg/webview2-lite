@@ -11,6 +11,7 @@
       Uninstall 卸载
       Optimize  只执行优化项（封堵）
       Restore   按 undo 记录还原优化项
+      CleanCaches 只清各宿主程序的 WebView2 可再生缓存（不动登录态）
 
     结果统一写到 -Result 指定的 JSON（schemaVersion=1），面板只读它，不解析控制台输出。
 
@@ -25,7 +26,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('Status', 'Probe', 'Install', 'Uninstall', 'Optimize', 'Restore', 'Link', 'Clean', 'Tidy', 'Purge', 'Inbox')]
+    [ValidateSet('Status', 'Probe', 'Install', 'Uninstall', 'Optimize', 'Restore', 'Link', 'Clean', 'CleanCaches', 'Tidy', 'Purge', 'Inbox')]
     [string]$Action = 'Status',
 
     [string]$Version,
@@ -48,6 +49,7 @@ param(
     [string]$PayloadZip,
     [string]$Link = 'off',
     [switch]$KeepBlocking,
+    [switch]$CleanHostCache,
     [switch]$PurgeOfficial,
     [switch]$SkipRegistry,
     [switch]$AlreadyPlaced,
@@ -396,7 +398,23 @@ try {
             $obj = Uninstall-Wv2Runtime -InstallRoot $InstallRoot -WhatIf:$WhatIf
             $obj.action = 'uninstall'
             $obj | Add-Member -NotePropertyName keptBlocking -NotePropertyValue ([bool]$KeepBlocking) -Force
-            Write-ResultAndExit -ResultObject $obj -Code 0
+            if ($CleanHostCache) {
+                $cc = Clear-Wv2HostCaches -WhatIf:$WhatIf
+                $obj | Add-Member -NotePropertyName hostCaches -NotePropertyValue $cc -Force
+            }
+            $failCount = @($obj.failedDirs).Count
+            $remCount  = @($obj.removedDirs).Count
+            Write-SimpleOut -Path $SimpleOut -Pairs @{
+                status       = [string]$obj.status
+                removed      = $remCount
+                failed       = $failCount
+                keptBlocking = [int]([bool]$KeepBlocking)
+                cacheFreed   = $(if ($CleanHostCache -and $obj.hostCaches) { [long]$obj.hostCaches.freedBytes } else { 0 })
+            }
+            # 退出码：0=干净；42=有目录没删掉（安装器据此中止卸载，不再假报成功）
+            $code = if ($obj.status -eq 'partial') { 42 } else { 0 }
+            if ($code -eq 42) { Write-Wv2Log ("卸载未完成：{0} 个目录未能删除（多为仍被占用）" -f $failCount) 'err' }
+            Write-ResultAndExit -ResultObject $obj -Code $code
         }
 
         'Optimize' {
@@ -509,6 +527,26 @@ try {
                 status  = 'ok'
                 purged  = $pr.status
                 method  = $pr.method
+            }
+            Write-ResultAndExit -ResultObject $obj -Code 0
+        }
+
+        'CleanCaches' {
+            # 只清可再生缓存；红线：绝不整目录删 EBWebView（登录态在 Default\Cookies / Local Storage / Network）
+            if (-not (Test-Wv2Admin) -and -not $WhatIf) {
+                $obj = New-Wv2Result -Action 'cleancaches'
+                $obj.errors = @('需要管理员权限')
+                Write-ResultAndExit -ResultObject $obj -Code 40
+            }
+            $cc = Clear-Wv2HostCaches -WhatIf:$WhatIf
+            $obj = New-Wv2Result -Action 'cleancaches'
+            $obj.status = 'ok'
+            $obj | Add-Member -NotePropertyName hostCaches -NotePropertyValue $cc -Force
+            Write-SimpleOut -Path $SimpleOut -Pairs @{
+                status  = 'ok'
+                hosts   = @($cc.hosts).Count
+                removed = [int]$cc.removedCount
+                freed   = [long]$cc.freedBytes
             }
             Write-ResultAndExit -ResultObject $obj -Code 0
         }

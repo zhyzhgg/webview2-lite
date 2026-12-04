@@ -38,7 +38,7 @@ DisableProgramGroupPage=yes
 DisableWelcomePage=no
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
-Compression=lzma2/max
+Compression=lzma2/ultra64
 SolidCompression=yes
 LZMAUseSeparateProcess=yes
 WizardStyle=modern
@@ -77,8 +77,9 @@ Source: "{#RepoRoot}\tools\wv2probe.ps1"; DestDir: "{app}\litesetup"; Flags: ign
 Source: "{#RepoRoot}\build\lib\*.ps1"; DestDir: "{app}\litesetup\lib"; Flags: ignoreversion
 Source: "{#RepoRoot}\build\profiles\lite.json"; DestDir: "{app}\litesetup\profiles"; Flags: ignoreversion
 
-[UninstallRun]
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\litesetup\wv2lite.ps1"" -Action Uninstall -Close -Quiet"; Flags: runhidden waituntilterminated; RunOnceId: "Wv2LiteUninstall"
+; 卸载**不用** [UninstallRun]：Inno 无法检查它的退出码，会出现"有程序占用、文件没删净，
+; 但界面照样报卸载完成"的假成功。改为在 InitializeUninstall 里自己 Exec 并读退出码，
+; 失败时返回 False 中止卸载（文件与卸载项都保留，关掉宿主程序后可重试）。
 
 [Code]
 const
@@ -774,8 +775,159 @@ begin
   end;
 end;
 
+{ ================= 卸载：选项 + 退出码校验 ================= }
+{ 卸载选项：默认"关闭占用程序"；另两项默认不勾（涉及保留封堵与删缓存，都要用户明确同意）。 }
+var
+  UnOptsClose, UnOptsKeepBlocking, UnOptsCache: Boolean;
+  UnOptsAsked: Boolean;
 
+function AskUninstallOptions: Boolean;
+var
+  F: TForm;
+  L1, L2: TNewStaticText;
+  C1, C2, C3: TNewCheckBox;
+  B1, B2: TNewButton;
+begin
+  UnOptsAsked := True;
+  F := TForm.Create(nil);
+  try
+    F.Caption := '卸载选项';
+    F.BorderStyle := bsDialog;
+    F.Position := poScreenCenter;
+    F.ClientWidth := ScaleX(430);
+    F.ClientHeight := ScaleY(206);
 
+    L1 := TNewStaticText.Create(F);
+    L1.Parent := F;
+    L1.Left := ScaleX(14); L1.Top := ScaleY(12); L1.Width := ScaleX(400); L1.Height := ScaleY(34);
+    L1.AutoSize := False; L1.WordWrap := True;
+    L1.Caption := '将删除 WebView2 Lite 的运行时文件与注册项。以下选项可选：';
 
+    C1 := TNewCheckBox.Create(F);
+    C1.Parent := F;
+    C1.Left := ScaleX(14); C1.Top := ScaleY(52); C1.Width := ScaleX(400); C1.Height := ScaleY(20);
+    C1.Caption := '卸载前关闭正在使用 WebView2 的程序（窗口会消失）';
+    C1.Checked := True;
 
+    C2 := TNewCheckBox.Create(F);
+    C2.Parent := F;
+    C2.Left := ScaleX(14); C2.Top := ScaleY(84); C2.Width := ScaleX(400); C2.Height := ScaleY(20);
+    C2.Caption := '保留封堵设置（卸载后不让 Edge / WebView2 自动装回来）';
 
+    C3 := TNewCheckBox.Create(F);
+    C3.Parent := F;
+    C3.Left := ScaleX(14); C3.Top := ScaleY(116); C3.Width := ScaleX(400); C3.Height := ScaleY(20);
+    C3.Caption := '同时清理各应用的 WebView2 缓存';
+
+    L2 := TNewStaticText.Create(F);
+    L2.Parent := F;
+    L2.Left := ScaleX(32); L2.Top := ScaleY(138); L2.Width := ScaleX(382); L2.Height := ScaleY(32);
+    L2.AutoSize := False; L2.WordWrap := True;
+    L2.Font.Color := clGray;
+    L2.Caption := '只删 Cache / Code Cache / GPUCache / ShaderCache 等可再生缓存；' +
+                  '登录态、Cookie、本地数据库（Local Storage、IndexedDB、Network）一律不动。';
+
+    B1 := TNewButton.Create(F);
+    B1.Parent := F;
+    B1.Caption := '开始卸载';
+    B1.ModalResult := mrOk;
+    B1.Width := ScaleX(100); B1.Height := ScaleY(26);
+    B1.Left := F.ClientWidth - ScaleX(220); B1.Top := F.ClientHeight - ScaleY(40);
+
+    B2 := TNewButton.Create(F);
+    B2.Parent := F;
+    B2.Caption := '取消';
+    B2.ModalResult := mrCancel;
+    B2.Width := ScaleX(100); B2.Height := ScaleY(26);
+    B2.Left := F.ClientWidth - ScaleX(112); B2.Top := F.ClientHeight - ScaleY(40);
+
+    Result := (F.ShowModal = mrOk);
+    if Result then
+    begin
+      UnOptsClose := C1.Checked;
+      UnOptsKeepBlocking := C2.Checked;
+      UnOptsCache := C3.Checked;
+    end;
+  finally
+    F.Free;
+  end;
+end;
+
+function InitializeUninstall(): Boolean;
+var
+  Cmd, Ps1, OutIni, ResJson, Target, Msg: String;
+  Code: Integer;
+begin
+  Result := True;
+
+  Ps1 := ExpandConstant('{app}\litesetup\wv2lite.ps1');
+  if not FileExists(Ps1) then
+  begin
+    { 老版本装的可能没有脚本：退回交给 Inno 自己删文件，不要挡住卸载 }
+    Log('卸载：找不到 wv2lite.ps1，按默认方式卸载');
+    Exit;
+  end;
+
+  { 默认值：关闭占用=是；保留封堵=否；清缓存=否。静默卸载只认开关。 }
+  UnOptsClose := ParamBool('CLOSE', True);
+  UnOptsKeepBlocking := ParamBool('KEEPBLOCKING', False);
+  UnOptsCache := ParamBool('CLEANHOSTCACHE', False);
+  UnOptsAsked := False;
+
+  if not UninstallSilent then
+  begin
+    if not AskUninstallOptions then
+    begin
+      Result := False;   { 取消：整个卸载不执行 }
+      Exit;
+    end;
+  end
+  else
+    UnOptsAsked := True;
+
+  OutIni := ExpandConstant('{tmp}\wv2uninstall.ini');
+  ResJson := ExpandConstant('{tmp}\wv2uninstall-result.json');
+  DeleteFile(OutIni);
+  DeleteFile(ResJson);
+
+  Cmd := '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + Ps1 + '"' +
+         ' -Action Uninstall -Result "' + ResJson + '" -SimpleOut "' + OutIni + '" -Quiet';
+  if UnOptsClose then Cmd := Cmd + ' -Close -ForceClose';
+  if UnOptsKeepBlocking then Cmd := Cmd + ' -KeepBlocking';
+  if UnOptsCache then Cmd := Cmd + ' -CleanHostCache';
+
+  Log('卸载命令：' + Cmd);
+  if not Exec('powershell.exe', Cmd, '', SW_HIDE, ewWaitUntilTerminated, Code) then
+  begin
+    MsgBox('无法启动卸载脚本，卸载已取消。' + #13#10#13#10 +
+           '可手工执行：' + Ps1 + ' -Action Uninstall', mbError, MB_OK);
+    Result := False;
+    Exit;
+  end;
+  Log('卸载脚本退出码：' + IntToStr(Code));
+
+  { 把结果 JSON 复制到 /RESULT= 指定的位置（与安装侧契约一致） }
+  Target := Param('RESULT', '');
+  if (Target <> '') and FileExists(ResJson) then
+  begin
+    ForceDirectories(ExtractFileDir(Target));
+    CopyFile(ResJson, Target, False);
+  end;
+
+  if Code <> 0 then
+  begin
+    if Code = 42 then
+      Msg := '卸载没有完成：部分文件仍被占用，未能删除。'
+    else if Code = 41 then
+      Msg := '卸载没有完成：仍有程序在使用 WebView2。'
+    else if Code = 40 then
+      Msg := '卸载没有完成：需要管理员权限。'
+    else
+      Msg := '卸载没有完成（脚本退出码 ' + IntToStr(Code) + '）。';
+    Msg := Msg + #13#10#13#10 +
+           '已中止卸载：卸载项保留，关掉相关程序后可重新卸载。' + #13#10 +
+           '日志：%ProgramData%\webview2-lite\logs';
+    MsgBox(Msg, mbError, MB_OK);
+    Result := False;   { Inno 文档：InitializeUninstall 返回 False 即中止卸载 }
+  end;
+end;
