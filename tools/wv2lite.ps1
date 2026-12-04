@@ -395,7 +395,7 @@ try {
                     Undo-Wv2Optimize -All -WhatIf:$WhatIf
                 }
             }
-            $obj = Uninstall-Wv2Runtime -InstallRoot $InstallRoot -WhatIf:$WhatIf
+            $obj = Uninstall-Wv2Runtime -InstallRoot $InstallRoot -WhatIf:$WhatIf -SkipRegistry:$SkipRegistry
             $obj.action = 'uninstall'
             $obj | Add-Member -NotePropertyName keptBlocking -NotePropertyValue ([bool]$KeepBlocking) -Force
             if ($CleanHostCache) {

@@ -334,7 +334,7 @@ function Install-Wv2Runtime {
 }
 
 function Uninstall-Wv2Runtime {
-    param([string]$InstallRoot, [switch]$WhatIf)
+    param([string]$InstallRoot, [switch]$WhatIf, [switch]$SkipRegistry)
     if (-not $InstallRoot) { $InstallRoot = (Get-Wv2ApplicationRoot) }
     $result = New-Wv2Result -Action 'uninstall'
     $reg = Get-Wv2RegisteredVersion
@@ -364,7 +364,7 @@ function Uninstall-Wv2Runtime {
             [void]$failedDirs.Add($d.FullName)
         }
     }
-    if (-not $WhatIf) {
+    if (-not $WhatIf -and -not $SkipRegistry) {
         # 卸载只删运行时版本目录；{app} 下的脚本与目录交给安装器自己的文件清单
         Remove-Wv2ClientRegistry -WhatIf:$WhatIf
     }

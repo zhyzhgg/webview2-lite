@@ -653,6 +653,45 @@ Test-Case 'B25 宿主缓存清理：只删白名单缓存，登录态/本地库�
     Assert-Equal 0 $none.removedCount '不存在的路径应返回 0 项'
 }
 
+Test-Case 'B26 卸载状态机：删干净报 ok、有占用报 partial（对应退出码 42）' {
+    # 这是"假成功"的根：以前安装器不看退出码，partial 也会被当成卸载完成。
+    # 现在 partial 会映射成 42 → 安装器中止卸载并提示。
+    $root = Join-Path $script:testStateDir 'uninstall-root'
+    $v1 = Join-Path $root '9.9.9.1'
+    $v2 = Join-Path $root '9.9.9.2'
+    New-Item -ItemType Directory -Force -Path $v1, $v2 | Out-Null
+    [IO.File]::WriteAllText((Join-Path $v1 'msedge.dll'), 'x')
+    $locked = Join-Path $v2 'msedge.dll'
+    [IO.File]::WriteAllText($locked, 'y')
+
+    # 独占打开 v2 的文件：Windows 会拒绝删除该目录
+    $fs = [IO.File]::Open($locked, 'Open', 'Read', 'None')
+    try {
+        $r = Uninstall-Wv2Runtime -InstallRoot $root -SkipRegistry
+        Assert-Equal 'partial' ([string]$r.status) '删不干净时必须报 partial（不能报 ok）'
+        Assert-Equal 1 @($r.failedDirs).Count 'failedDirs 应有 1 项'
+        Assert-Equal 1 @($r.removedDirs).Count 'removedDirs 应有 1 项'
+        Assert-True (Test-Path -LiteralPath $v2) '被占用的目录应仍在'
+        Assert-True (-not (Test-Path -LiteralPath $v1)) '未被占用的目录应已删除'
+        Assert-True (@($r.errors).Count -gt 0) 'partial 必须带 errors 说明'
+    } finally {
+        $fs.Dispose()
+    }
+
+    # 释放后再删一次：应转为 ok，且不再有残留
+    $r2 = Uninstall-Wv2Runtime -InstallRoot $root -SkipRegistry
+    Assert-Equal 'ok' ([string]$r2.status) '占用解除后应报 ok'
+    Assert-Equal 0 @($r2.failedDirs).Count '第二次不应再有失败项'
+    Assert-True (-not (Test-Path -LiteralPath $v2)) '第二次应删掉残留目录'
+
+    # 空目录：不应抛异常；status 取决于本机是否还注册着运行时（有注册 → ok，无 → up-to-date）
+    $empty = Join-Path $script:testStateDir 'uninstall-empty'
+    New-Item -ItemType Directory -Force -Path $empty | Out-Null
+    $r3 = Uninstall-Wv2Runtime -InstallRoot $empty -SkipRegistry
+    Assert-True (@('ok', 'up-to-date') -contains [string]$r3.status) ('空目录应正常返回（实际 ' + $r3.status + '）')
+    Assert-Equal 0 @($r3.failedDirs).Count '空目录不应有失败项'
+}
+
 Test-Case 'B20 undo 分类互斥：DoNotUpdate 只算 regvalues，不算 policies' {
     $cli = Get-Content -LiteralPath (Join-Path $repoRoot 'tools\wv2lite.ps1') -Raw
     Assert-True ($cli.Contains("-and -not (Has-Prop `$_ 'key')")) 'policies 过滤要排除带 key 的 regvalue 条目'
