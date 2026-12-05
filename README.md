@@ -84,9 +84,13 @@ WebView2Lite-Setup-<ver>-x64.exe /VERYSILENT /RESULT=<json>   静默，结果写
 `.github/workflows/inbox-watch.yml` 每周六 09:1x（CST，≈补丁星期二 **+4 天**，与本机 4 天的更新推迟对齐）在
 `windows-2025` runner 上读 `C:\Windows\System32\Microsoft-Edge-WebView\*.manifest`，拿到 OS inbox 组件的 Edge 版本：
 
-- 版本 **比我们已发布的新** → 开一条 `inbox-update` Issue（标题带版本号、指派给你），**不自动构建**；
-- 版本相同或更旧（runner 镜像滞后）→ 什么都不做；
+- **与上次记录的值**（仓库根 `inbox-last.txt`）不同 → 开一条 `inbox-update` Issue（标题带版本号、指派给你），
+  并把新值提交回 `inbox-last.txt`，**不自动构建**；
+- 与上次记录一致 → 什么都不做（**不会每周发信**，只有真变化才通知）；
 - 已存在同版本的未关闭 Issue → 跳过，不重复打扰。
+
+> 基准为什么是「上次记录」而不是「我们的发布版」：发布版跟 Edge Stable（158.x）、inbox 跟 Windows LCU（154.x），
+> 前者永远更大，拿它做基准会恒判「镜像滞后」，巡检等于空转（2026-12-05 实测踩到后改的）。
 
 收邮件靠 Issue 的 **assignee** 指派（一次检测一封）；另可在仓库页 **Watch → Custom → 勾选 `Issues`** 作兜底。想立刻验证链路：`gh workflow run inbox-watch.yml -f force=true`。
 
