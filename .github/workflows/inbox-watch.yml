@@ -33,9 +33,11 @@ name: inbox-watch
 #   · 公开仓库连续 60 天无活动会被 GitHub 自动停用 schedule；这个仓库封箱后必然中招。
 #     只保留 workflow_dispatch 就不受那条规则约束。
 #
-# 通知机制：Issue 由 GITHUB_TOKEN 创建（它不会触发新的 workflow），所以通知只靠两条 ——
-#   · assignee：建 Issue 时指派给仓库所有者（主通道，一次检测一封邮件）；
-#   · 兜底：仓库页 Watch → Custom → 勾选 Issues。正文不再裸 @（会重复发一封）。
+# 通知机制：Issue 由 GITHUB_TOKEN 创建（它不会触发新的 workflow），所以通知只靠订阅 ——
+#   **仓库页 Watch → Custom → 勾选 `Issues`**（唯一通道，一封完整邮件）。
+# 2026-12-09 收口：去掉 `--assignee`（它额外发一封只有 "Assigned #N to @owner" 的短邮件），
+# 正文也早已不裸 @（那会再发一封 mentioned）。⇒ 一次检测只发一封。
+# ⚠️ 因此 Watch → Custom → `Issues` 必须保持勾选，否则一条通知都收不到。
 
 on:
   workflow_dispatch:
@@ -271,10 +273,6 @@ jobs:
           IN_RUNNER: ${{ steps.inbox.outputs.version }}
           IN_WBKB: ${{ steps.winb.outputs.kb }}
           IN_WBCOUNT: ${{ steps.winb.outputs.count }}
-          IN_PRODUCT: ${{ steps.inbox.outputs.product }}
-          IN_BUILD: ${{ steps.inbox.outputs.build }}
-          IN_FILES: ${{ steps.inbox.outputs.files }}
-          IN_MIB: ${{ steps.inbox.outputs.mib }}
           IN_PUBLISHED: ${{ steps.published.outputs.version }}
           IN_WHY: ${{ steps.decide.outputs.why }}
           IN_ASSET: ${{ steps.upstream.outputs.asset }}
@@ -318,14 +316,16 @@ jobs:
               "| 源 B · runner 本机 inbox | $runnerTxt |"
               "| 上次记录 | $last |"
               "| 判定 | $($env:IN_WHY) |"
-              "| runner 系统 | $($env:IN_PRODUCT)（build $($env:IN_BUILD)） |"
-              "| 组件体积 | $($env:IN_FILES) 文件 / $($env:IN_MIB) MiB |"
               "| 我们已发布 | $($env:IN_PUBLISHED) |"
               "| 上游同名包 | $asset |"
               ''
-              '## 下一步（手动）'
+              '## 下一步'
               ''
-              '需要就触发构建：'
+              '**先看能不能回 `edge-panel` 对齐三合一**：采用版本 **≥** 本机便携 Edge 版本时，'
+              '可直接在面板点「存储模式 · 切换 → 三合一」，面板会按 inbox 版本精准下载并建链；'
+              '若采用版本 **低于** 本机便携版，则会被「不支持降级」挡住，等下一个月的补丁。'
+              ''
+              '需要给 `webview2-lite` 单独出这个版本的安装包时，再跑：'
               ''
               '    gh workflow run release.yml -f version=' + $ver
               ''
@@ -335,14 +335,15 @@ jobs:
               '> 源 A（Winbindex）在补丁日后 1 天内即可见，比源 B（镜像）早 1~2 周；源 B 用于兜底与交叉校验。'
               "> 本次运行：$run"
               ''
-              # 这里**故意不放** @ 提及：正文裸 @ 会让 GitHub 再发一封「mentioned you」，
-              # 与下面的 --assignee 重复（2026-12-04 实测一次检测收到 2 封邮件）。只留 assignee。
+              # 这里**故意不放** @ 提及：正文裸 @ 会让 GitHub 再发一封「mentioned you」。
+              # 2026-12-09 起也不再带 --assignee（那会再发一封 "Assigned #N"）。
+              # ⇒ 一次检测只发一封，走仓库的 Watch → Custom → Issues 订阅。
           )
           $body = $lines -join "`r`n"
 
-          $argv = @('issue','create','--repo',$env:REPO,'--title',$title,'--label','inbox-update','--body',$body)
-          if ($env:OWNER) { $argv += @('--assignee',$env:OWNER) }
-          & gh @argv
+          # 不再加 --assignee：它会额外发一封只有 "Assigned #N to @owner" 的短邮件。
+          # 通知改由仓库的 Watch → Custom → Issues 订阅承担（一封完整邮件，主题带版本号）。
+          gh issue create --repo $env:REPO --title $title --label inbox-update --body $body
 
       - name: 记录本次 inbox 版本
         if: steps.decide.outputs.notify == 'true'

@@ -1,4 +1,4 @@
-﻿# webview2-lite
+# webview2-lite
 
 把 **Edge 官方载荷**里的 28 个文件取出来，做成系统级 WebView2 运行时的中文安装包 —— 版本自己跟，不必等第三方精简包更新。
 
@@ -110,7 +110,9 @@ WebView2Lite-Setup-<ver>-x64.exe /VERYSILENT /RESULT=<json>   静默，结果写
 > 基准为什么是「上次记录」而不是「我们的发布版」：发布版跟 Edge Stable（158.x）、inbox 跟 Windows LCU（154.x），
 > 前者永远更大，拿它做基准会恒判「镜像滞后」，巡检等于空转（2026-12-05 实测踩到后改的）。
 
-收邮件靠 Issue 的 **assignee** 指派（一次检测一封）；另可在仓库页 **Watch → Custom → 勾选 `Issues`** 作兜底。想立刻验证链路：`gh workflow run inbox-watch.yml -f force=true`。
+收邮件**只靠一条通道**：仓库页 **Watch → Custom → 勾选 `Issues`**（一封完整邮件，主题带版本号）。
+2026-12-09 起去掉了 `--assignee`（它额外发一封只有 `Assigned #N to @owner` 的短邮件），正文也不裸 `@`（会再发一封 mentioned）。
+⚠️ **所以 `Issues` 那个勾必须保持勾选**，否则一条通知都收不到。想立刻验证链路：`gh workflow run inbox-watch.yml -f force=true`。
 
 > 触发不靠 GitHub 的 cron：2026-12-04 实测同一个外部闹钟（GAS）在另一个仓库上跑 cron 只 25% 命中、
 > 且有整天 0 触发；改为**外部调 `workflow_dispatch`**（dispatch → runner 开跑实测 0.1 分钟）。
