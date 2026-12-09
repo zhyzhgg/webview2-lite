@@ -1,8 +1,23 @@
 name: inbox-watch
 
-# 纯云端巡检：读 GitHub 托管 runner（windows-2025 = Server 2025，26100 分支）自带的
-# C:\Windows\System32\Microsoft-Edge-WebView\<ver>.manifest，拿到 OS inbox 组件的 Edge 版本，
+# 纯云端巡检（双源）：拿 OS inbox 组件（C:\Windows\System32\Microsoft-Edge-WebView）的 Edge 版本，
 # 与**上次记录的值**（仓库根 `inbox-last.txt`）比较；只有版本真的变了才开 Issue 通知，**不自动构建**。
+#
+# 双源设计（2026-12-09 定）：
+#   源 A = Winbindex 的 msedgewebview2.exe 索引（https://winbindex.m417z.com/data/...）
+#          —— 补丁日之后 1 天内就能查到「本月累积更新带的是哪个 inbox 版本」，**提前 1~2 周**；
+#   源 B = 本 runner 自带的 inbox `*.manifest`（windows-2025 = Server 2025，26100 分支）
+#          —— 镜像每周发版但 OS 层每月才刷新，滞后补丁日 1~2 周，作为**兜底 + 交叉校验**。
+#   取 max(A, B)：A 负责早发现，B 在 A 失败时兜底；两个值都打进日志，便于判断是谁先看到。
+#
+# 为什么源 A 用 msedgewebview2.exe 而不是 msedge.dll：
+#   msedge.dll 与 Edge 浏览器同名，索引里混着 ISO 里的 Edge 安装（最高只到 140），会污染"最大版本"；
+#   msedgewebview2.exe 是 WebView2 独有宿主，且它的 CU 条目序列完整（115→156 无断档）。
+#
+# 为什么源 A 按「带 KB 号的条目取最大版本」而不是按 build 号筛：
+#   数据里的 windowsVersions 键是营销版本（11-24H2 / 11-25H2 / 11-26H1），
+#   **没有 26H2、也没有任何 build 号**；更新条目也没有日期字段（releaseDate 为空）。
+#   所以只能：只认带 `KB*` 键的条目（= 累积更新携带的 inbox 组件），再按版本号取最大。
 #
 # 为什么基准是"上次记录"而不是"我们的发布版"（2026-12-05 修正）：
 #   发布版跟 Edge Stable（158.x）、inbox 跟 Windows LCU（154.x），前者永远更大，
@@ -51,8 +66,8 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 1
-      
-      - name: 读 runner 自带的 inbox 版本
+
+      - name: 读 runner 自带的 inbox 版本（源 B）
         id: inbox
         shell: pwsh
         run: |
@@ -64,11 +79,11 @@ jobs:
           $dir = 'C:\Windows\System32\Microsoft-Edge-WebView'
           $ver = ''
           if (-not (Test-Path -LiteralPath $dir)) {
-              Write-Host '::warning::runner 上不存在 inbox 目录（镜像可能变了），本次跳过'
+              Write-Host '::warning::runner 上不存在 inbox 目录（镜像可能变了），源 B 本次无值'
           } else {
               $mf = @(Get-ChildItem -LiteralPath $dir -Filter '*.manifest' -ErrorAction SilentlyContinue)
               if ($mf.Count -ne 1) {
-                  Write-Host "::warning::manifest 数量异常（$($mf.Count)），本次跳过"
+                  Write-Host "::warning::manifest 数量异常（$($mf.Count)），源 B 本次无值"
               } else {
                   $ver  = $mf[0].BaseName
                   $stat = Get-ChildItem -LiteralPath $dir -Recurse -File -ErrorAction SilentlyContinue |
@@ -81,6 +96,62 @@ jobs:
               }
           }
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: 读 Winbindex 上游最新 inbox 版本（源 A）
+        id: winb
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = 'https://winbindex.m417z.com/data/by_filename_compressed/msedgewebview2.exe.json.gz'
+          $ver = ''
+          $cuCount = 0
+          $bestKb = ''
+          try {
+              $tmp = Join-Path $env:RUNNER_TEMP 'wb-msedgewebview2.json.gz'
+              Invoke-WebRequest -Uri $url -OutFile $tmp -TimeoutSec 60 -UseBasicParsing
+              $fs = [IO.File]::OpenRead($tmp)
+              try {
+                  $gzs = New-Object System.IO.Compression.GZipStream($fs, [System.IO.Compression.CompressionMode]::Decompress)
+                  try {
+                      $sr = New-Object System.IO.StreamReader($gzs, [System.Text.Encoding]::UTF8)
+                      try { $json = $sr.ReadToEnd() } finally { $sr.Dispose() }
+                  } finally { $gzs.Dispose() }
+              } finally { $fs.Dispose() }
+
+              $data = $json | ConvertFrom-Json
+              $best = $null
+              foreach ($p in $data.PSObject.Properties) {
+                  $e = $p.Value
+                  $v = [string]$e.fileInfo.version
+                  # 护栏 1：版本号形状校验 —— schema 变了会解析出垃圾，在这里就挡下
+                  if ($v -notmatch '^\d+\.\d+\.\d+\.\d+$') { continue }
+                  $maj = [int]($v.Split('.')[0])
+                  if ($maj -lt 100 -or $maj -ge 300) { continue }
+                  # 护栏 2：只认带 KB* 更新键的条目（= 累积更新携带的 inbox 组件）
+                  $kb = ''
+                  foreach ($osv in $e.windowsVersions.PSObject.Properties) {
+                      foreach ($up in $osv.Value.PSObject.Properties) {
+                          if ($up.Name -like 'KB*') { $kb = $up.Name; break }
+                      }
+                      if ($kb) { break }
+                  }
+                  if (-not $kb) { continue }
+                  $cuCount++
+                  if (-not $best -or ([version]$v -gt [version]$best)) { $best = $v; $bestKb = $kb }
+              }
+              if ($best) {
+                  $ver = $best
+                  Write-Host "Winbindex   : $ver  （带 KB 的条目 $cuCount 条，最新挂在 $bestKb）"
+              } else {
+                  Write-Host '::warning::Winbindex 里没解析出任何带 KB 的版本，源 A 本次无值'
+              }
+          } catch {
+              # 护栏 3：源 A 失败只告警、不中断 —— 下面会用源 B 兜底
+              Write-Host "::warning::Winbindex 查询失败（$($_.Exception.Message)），源 A 本次无值，退回源 B"
+          }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "count=$cuCount" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "kb=$bestKb" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: 读上次记录的 inbox 版本
         id: last
@@ -97,7 +168,7 @@ jobs:
           }
           Write-Host "上次记录   : '$last'"
           "version=$last" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-      
+
       - name: 读我们已发布的版本
         id: published
         shell: pwsh
@@ -108,46 +179,70 @@ jobs:
           Write-Host "已发布 tag : '$tag' → 版本 '$ver'"
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-      - name: 比较并决定是否通知
+      - name: 双源取最大并决定是否通知
         id: decide
         shell: pwsh
+        env:
+          IN_RUNNER: ${{ steps.inbox.outputs.version }}
+          IN_WINB: ${{ steps.winb.outputs.version }}
+          IN_LAST: ${{ steps.last.outputs.version }}
+          IN_FORCE: ${{ inputs.force }}
         run: |
-          $runner = '${{ steps.inbox.outputs.version }}'
-          $last   = '${{ steps.last.outputs.version }}'
-          $force  = '${{ inputs.force }}'
-      
-          # 语义（2026-12-05 定）：**只在 inbox 版本相对上次记录发生变化时通知**。
-          # 以前是拿"我们已发布的版本"做基准，而发布版跟 Edge Stable(158.x)、
-          # inbox 跟 Windows LCU(154.x)，前者永远更大 ⇒ 判定恒为"镜像滞后"、巡检等于空转。
+          $runner = $env:IN_RUNNER
+          $winb   = $env:IN_WINB
+          $last   = $env:IN_LAST
+          $force  = $env:IN_FORCE
+
+          # 双源取最大：A（Winbindex）提前发现，B（runner 镜像）兜底。
+          # 不用"替换成 A"的原因：A 依赖 m417z 个人项目，挂了就整条巡检哑掉；
+          # 保留 B 后，A 失败时仍能工作，且两个值都留痕，便于判断是"上游没发"还是"镜像没刷"。
+          $eff = ''
+          $src = ''
+          if ($winb -and $runner) {
+              try {
+                  if ([version]$winb -ge [version]$runner) { $eff = $winb;   $src = 'A:Winbindex' }
+                  else                                    { $eff = $runner; $src = 'B:runner' }
+              } catch { $eff = $winb; $src = 'A:Winbindex' }
+          } elseif ($winb)   { $eff = $winb;   $src = 'A:Winbindex' }
+          elseif ($runner)   { $eff = $runner; $src = 'B:runner' }
+
+          Write-Host "源A(Winbindex) = '$winb'"
+          Write-Host "源B(runner)    = '$runner'"
+          Write-Host "采用           = '$eff'  [$src]"
+
+          # 语义（2026-12-05 定，2026-12-09 改为双源）：**只在 inbox 版本相对上次记录变化时通知**。
           $notify = $false
           $why = ''
-          if (-not $runner) {
-              $why = 'runner 上读不到版本，跳过'
+          if (-not $eff) {
+              $why = '两个源都读不到版本，跳过'
           } elseif ($force -eq 'true') {
               $notify = $true; $why = '强制测试'
           } elseif (-not $last) {
-              $notify = $true; $why = "首次记录（此前无 inbox-last.txt），当前 $runner"
-          } elseif ($runner -eq $last) {
-              $why = "与上次记录一致（$runner），不通知"
+              $notify = $true; $why = "首次记录（此前无 inbox-last.txt），当前 $eff"
+          } elseif ($eff -eq $last) {
+              $why = "与上次记录一致（$eff），不通知"
           } else {
-              $dir = 
               $dirTxt = ''
               try {
-                  $a = [version]$runner; $b = [version]$last
+                  $a = [version]$eff; $b = [version]$last
                   if ($a -gt $b) { $dirTxt = '（升到新版本）' } elseif ($a -lt $b) { $dirTxt = '（比上次更旧：镜像回退？）' }
               } catch { }
-              $notify = $true; $why = "inbox 版本变化：$last → $runner$dirTxt"
+              $notify = $true; $why = "inbox 版本变化：$last → $eff$dirTxt"
           }
           Write-Host "决定: notify=$notify ($why)"
           "notify=$($notify.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "why=$why" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-      
+          "effective=$eff" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "src=$src" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       - name: 查上游是否有同名包
         id: upstream
         if: steps.decide.outputs.notify == 'true'
         shell: pwsh
+        env:
+          IN_EFF: ${{ steps.decide.outputs.effective }}
         run: |
-          $ver = '${{ steps.inbox.outputs.version }}'
+          $ver = $env:IN_EFF
           $hit = ''
           # 上游 Release 可能超过 100 个（按月发版），必须翻页找，否则会误报"没找到"
           foreach ($page in 1..8) {
@@ -168,11 +263,27 @@ jobs:
       - name: 去重后开 Issue
         if: steps.decide.outputs.notify == 'true'
         shell: pwsh
+        env:
+          IN_EFF: ${{ steps.decide.outputs.effective }}
+          IN_LAST: ${{ steps.last.outputs.version }}
+          IN_SRC: ${{ steps.decide.outputs.src }}
+          IN_WINB: ${{ steps.winb.outputs.version }}
+          IN_RUNNER: ${{ steps.inbox.outputs.version }}
+          IN_WBKB: ${{ steps.winb.outputs.kb }}
+          IN_WBCOUNT: ${{ steps.winb.outputs.count }}
+          IN_PRODUCT: ${{ steps.inbox.outputs.product }}
+          IN_BUILD: ${{ steps.inbox.outputs.build }}
+          IN_FILES: ${{ steps.inbox.outputs.files }}
+          IN_MIB: ${{ steps.inbox.outputs.mib }}
+          IN_PUBLISHED: ${{ steps.published.outputs.version }}
+          IN_WHY: ${{ steps.decide.outputs.why }}
+          IN_ASSET: ${{ steps.upstream.outputs.asset }}
+          IN_FORCE: ${{ inputs.force }}
         run: |
-          $ver   = '${{ steps.inbox.outputs.version }}'
-          $last  = '${{ steps.last.outputs.version }}'
+          $ver   = $env:IN_EFF
+          $last  = $env:IN_LAST
+          $force = $env:IN_FORCE
           if (-not $last) { $last = '_' }
-          $force = '${{ inputs.force }}'
           $run   = $env:GITHUB_SERVER_URL + '/' + $env:REPO + '/actions/runs/' + $env:GITHUB_RUN_ID
           $title = "inbox WebView 已更新到 $ver"
           if ($force -eq 'true') { $title = "[测试] $title" }
@@ -191,20 +302,25 @@ jobs:
           gh label create inbox-update --repo $env:REPO --color 1D76DB `
               --description "OS inbox WebView 版本变更巡检" 2>$null | Out-Null
 
-          $asset = '${{ steps.upstream.outputs.asset }}'
+          $asset = $env:IN_ASSET
           if (-not $asset) { $asset = '_上游最近 800 个 Release 里没找到_' }
+          $winbTxt = if ($env:IN_WINB) { "$($env:IN_WINB)（带 KB 条目 $($env:IN_WBCOUNT) 条，最新挂 $($env:IN_WBKB)）" } else { '_本次无值_' }
+          $runnerTxt = if ($env:IN_RUNNER) { $env:IN_RUNNER } else { '_本次无值_' }
 
           $lines = @(
               '## 巡检结果'
               ''
               '| 项 | 值 |'
               '| --- | --- |'
-              "| runner inbox 版本 | **$ver** |"
+              "| 采用版本（双源取大） | **$ver** |"
+              "| 来源 | $($env:IN_SRC) |"
+              "| 源 A · Winbindex（上游补丁） | $winbTxt |"
+              "| 源 B · runner 本机 inbox | $runnerTxt |"
               "| 上次记录 | $last |"
-              "| runner 系统 | $('${{ steps.inbox.outputs.product }}')（build $('${{ steps.inbox.outputs.build }}')） |"
-              "| 组件体积 | $('${{ steps.inbox.outputs.files }}') 文件 / $('${{ steps.inbox.outputs.mib }}') MiB |"
-              "| 我们已发布 | $('${{ steps.published.outputs.version }}') |"
-              "| 判定 | $('${{ steps.decide.outputs.why }}') |"
+              "| 判定 | $($env:IN_WHY) |"
+              "| runner 系统 | $($env:IN_PRODUCT)（build $($env:IN_BUILD)） |"
+              "| 组件体积 | $($env:IN_FILES) 文件 / $($env:IN_MIB) MiB |"
+              "| 我们已发布 | $($env:IN_PUBLISHED) |"
               "| 上游同名包 | $asset |"
               ''
               '## 下一步（手动）'
@@ -216,6 +332,7 @@ jobs:
               '构建完成后本 Issue 可关闭。'
               ''
               '> 巡检每周六 09:1x（CST）执行（外部闹钟调 workflow_dispatch），锚定「补丁星期二 +4 天」，与本地更新推迟（4 天）对齐。'
+              '> 源 A（Winbindex）在补丁日后 1 天内即可见，比源 B（镜像）早 1~2 周；源 B 用于兜底与交叉校验。'
               "> 本次运行：$run"
               ''
               # 这里**故意不放** @ 提及：正文裸 @ 会让 GitHub 再发一封「mentioned you」，
@@ -230,17 +347,22 @@ jobs:
       - name: 记录本次 inbox 版本
         if: steps.decide.outputs.notify == 'true'
         shell: pwsh
+        env:
+          IN_EFF: ${{ steps.decide.outputs.effective }}
+          IN_LAST: ${{ steps.last.outputs.version }}
+          IN_SRC: ${{ steps.decide.outputs.src }}
+          IN_BUILD: ${{ steps.inbox.outputs.build }}
         run: |
-          $ver   = '${{ steps.inbox.outputs.version }}'
-          $last  = '${{ steps.last.outputs.version }}'
-          $build = '${{ steps.inbox.outputs.build }}'
+          $ver   = $env:IN_EFF
+          $last  = $env:IN_LAST
           if (-not $ver) { Write-Host "没有版本可记，跳过"; exit 0 }
-          # 单行版本号（读侧按单行解析）
+          # 单行版本号（读侧按单行解析）。2026-12-09 起记录的是**双源取大**的值，
+          # 不再只是 runner 镜像的值 —— 口径见 README「inbox 版本巡检」一节。
           [IO.File]::WriteAllText((Join-Path $PWD 'inbox-last.txt'), "$ver`n", (New-Object System.Text.UTF8Encoding($false)))
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add inbox-last.txt
           if (-not (git status --porcelain)) { Write-Host "inbox-last.txt 无变化，跳过提交"; exit 0 }
-          git commit -m "chore(inbox-watch): inbox 版本 $last → $ver（runner build $build）"
+          git commit -m "chore(inbox-watch): inbox 版本 $last → $ver（源 $($env:IN_SRC)，runner build $($env:IN_BUILD)）"
           git push
           Write-Host "已记录：inbox-last.txt = $ver"

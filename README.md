@@ -1,4 +1,4 @@
-# webview2-lite
+﻿# webview2-lite
 
 把 **Edge 官方载荷**里的 28 个文件取出来，做成系统级 WebView2 运行时的中文安装包 —— 版本自己跟，不必等第三方精简包更新。
 
@@ -79,15 +79,33 @@ WebView2Lite-Setup-<ver>-x64.exe /VERYSILENT /RESULT=<json>   静默，结果写
 
 > 想恢复"每天自动跟版"，把 `.github/workflows/release.yml` 里 `schedule:` 那两行的注释去掉即可。
 
-## inbox 版本巡检（纯云端，只通知不构建）
+## inbox 版本巡检（纯云端，双源，只通知不构建）
 
-`.github/workflows/inbox-watch.yml` 每周六 09:1x（CST，≈补丁星期二 **+4 天**，与本机 4 天的更新推迟对齐）在
-`windows-2025` runner 上读 `C:\Windows\System32\Microsoft-Edge-WebView\*.manifest`，拿到 OS inbox 组件的 Edge 版本：
+`.github/workflows/inbox-watch.yml` 每周六 09:1x（CST，≈补丁星期二 **+4 天**，与本机 4 天的更新推迟对齐）跑一次，
+用**两个源**拿 OS inbox 组件（`C:\Windows\System32\Microsoft-Edge-WebView`）的 Edge 版本：
 
-- **与上次记录的值**（仓库根 `inbox-last.txt`）不同 → 开一条 `inbox-update` Issue（标题带版本号、指派给你），
-  并把新值提交回 `inbox-last.txt`，**不自动构建**；
-- 与上次记录一致 → 什么都不做（**不会每周发信**，只有真变化才通知）；
+| 源 | 从哪拿 | 时效 |
+|---|---|---|
+| **A · Winbindex**（主） | `msedgewebview2.exe.json.gz` 里只认带 `KB*` 的条目，取最大版本 | 补丁日后 **1 天内** |
+| **B · runner 镜像**（兜底） | `windows-2025` runner 自带的 `*.manifest` | 镜像每周发版但 OS 层每月才刷新，滞后补丁日 **1~2 周** |
+
+取两者的 **max** 与上次记录的值（仓库根 `inbox-last.txt`）比较：
+
+- **不同** → 开一条 `inbox-update` Issue（标题带版本号、指派给你），并把新值提交回 `inbox-last.txt`，**不自动构建**；
+- 一致 → 什么都不做（**不会每周发信**，只有真变化才通知）；
 - 已存在同版本的未关闭 Issue → 跳过，不重复打扰。
+
+> **`inbox-last.txt` 记的是什么**（2026-12-09 起）：**双源取大的那个版本**，不再是"runner 镜像看到的值"。
+> 因为源 A 更早，记录值通常就等于"本月补丁带的 inbox 版本"。
+>
+> **为什么双源而不是换成单源 A**：源 A 依赖个人项目 `m417z.com`，挂了整条巡检就哑了；保留源 B 后，
+> A 失败仍能工作，且两个值都打进日志，便于判断是"上游还没发"还是"镜像还没刷"。
+>
+> **为什么源 A 用 `msedgewebview2.exe` 而不是 `msedge.dll`**：后者与 Edge 浏览器同名，索引里混着 ISO 里的
+> Edge 安装（最高只到 140），会污染"最大版本"；`msedgewebview2.exe` 是 WebView2 独有宿主，CU 条目序列完整。
+>
+> **为什么源 A 按"带 `KB*` 条目取最大版本"而不是按 build 号筛**：数据里的键是营销版本
+> （`11-24H2` / `11-25H2` / `11-26H1`），**没有 26H2、也没有任何 build 号**；更新条目也没有日期字段。
 
 > 基准为什么是「上次记录」而不是「我们的发布版」：发布版跟 Edge Stable（158.x）、inbox 跟 Windows LCU（154.x），
 > 前者永远更大，拿它做基准会恒判「镜像滞后」，巡检等于空转（2026-12-05 实测踩到后改的）。
@@ -98,7 +116,6 @@ WebView2Lite-Setup-<ver>-x64.exe /VERYSILENT /RESULT=<json>   静默，结果写
 > 且有整天 0 触发；改为**外部调 `workflow_dispatch`**（dispatch → runner 开跑实测 0.1 分钟）。
 > 顺带的好处：GitHub 那条「**仓库连续 60 天没有提交，定时 workflow 自动停用**」的规则只管 `schedule`，
 > 本仓库封箱后不会再提交，所以 `schedule` 已删除、只留 `workflow_dispatch`，永远不会被自动停用。
-
 ## 三合一模式（与系统自带组件共享文件，省 504 MiB）
 
 系统里有 `C:\Windows\System32\Microsoft-Edge-WebView`（257 文件 / 669 MiB，随 Windows 更新）。
