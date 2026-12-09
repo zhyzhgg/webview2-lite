@@ -11,7 +11,7 @@ jobs:
     name: 测试 + 安装包语法编译
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: 跑测试（A 静态 / B 构造级 / C 真实比对）
         shell: pwsh

@@ -48,7 +48,7 @@ jobs:
     steps:
       # 只为读写 inbox-last.txt（上次巡检看到的版本）；不需要全历史
       - name: 检出
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
       
