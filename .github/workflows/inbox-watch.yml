@@ -23,8 +23,10 @@ name: inbox-watch
 #   发布版跟 Edge Stable（158.x）、inbox 跟 Windows LCU（154.x），前者永远更大，
 #   拿它做基准 ⇒ 判定恒为"镜像滞后"，巡检等于空转（2026-12-05 那次就是这么被跳过的）。
 #
-# 触发方式：**外部闹钟**（Google Apps Script 每周六 09:1x 调 workflow_dispatch REST API），
-# 时间锚仍是"补丁星期二 +4 天"，与本机 DeferQualityUpdatesPeriodInDays=4 的推迟对齐。
+# 触发方式：**外部闹钟**（Google Apps Script 每周六 08:0x 调 workflow_dispatch REST API），
+# 但 GAS 的 handler 只在每月 19 号及之后的周六才真的 dispatch（`if (d < 19) return;`）——
+# 补丁星期二（每月第二个周二）+10 天正好落在 19–25 号的那个周六，与本机
+# DeferQualityUpdatesPeriodInDays=10 的推迟对齐（2026-12-17 由 4 改 10）。
 #
 # 为什么不用 GitHub 自带的 schedule（2026-12-04 实测后移除）：
 #   · 同一个 GAS 项目给 kugou 仓库跑 schedule 时，40 个槽位只落地 10 次（命中率 25%，
@@ -331,7 +333,7 @@ jobs:
               ''
               '构建完成后本 Issue 可关闭。'
               ''
-              '> 巡检每周六 09:1x（CST）执行（外部闹钟调 workflow_dispatch），锚定「补丁星期二 +4 天」，与本地更新推迟（4 天）对齐。'
+              '> 巡检在「补丁星期二 +10 天」的那个周六 08:0x（CST）执行（外部闹钟调 workflow_dispatch，只在该周六 dispatch），与本地更新推迟（10 天）对齐。'
               '> 源 A（Winbindex）在补丁日后 1 天内即可见，比源 B（镜像）早 1~2 周；源 B 用于兜底与交叉校验。'
               "> 本次运行：$run"
               ''

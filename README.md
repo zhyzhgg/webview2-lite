@@ -81,7 +81,10 @@ WebView2Lite-Setup-<ver>-x64.exe /VERYSILENT /RESULT=<json>   静默，结果写
 
 ## inbox 版本巡检（纯云端，双源，只通知不构建）
 
-`.github/workflows/inbox-watch.yml` 每周六 09:1x（CST，≈补丁星期二 **+4 天**，与本机 4 天的更新推迟对齐）跑一次，
+`.github/workflows/inbox-watch.yml` 由外部 GAS 每周六 08:0x（CST）调 `workflow_dispatch` 一次，
+但 GAS 的 handler 只在每月 **19 号及之后**的周六才真的 dispatch（`if (d < 19) return;`）——
+补丁星期二（每月第二个周二）在北京时间 +10 天正好落在 19–25 号的那个周六，
+与本机 `DeferQualityUpdatesPeriodInDays=10` 的推迟对齐（2026-12-17 由 4 改 10）。
 用**两个源**拿 OS inbox 组件（`C:\Windows\System32\Microsoft-Edge-WebView`）的 Edge 版本：
 
 | 源 | 从哪拿 | 时效 |
